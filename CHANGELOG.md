@@ -130,6 +130,12 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
   takes about 19 ms instead of 35, Live pulls 11 instead of 27, a profile 8
   instead of 24, opening 10 packs 17 instead of 33 and recycling 10 instead
   of 27 (measured locally).
+- **Less memory for the website container**: the image starts Next.js
+  directly instead of through `pnpm start`, whose two wrapper processes used
+  about 170 MB (measured locally: about 112 MB instead of about 320 MB in
+  total). `docker stop` now reaches Next.js directly, which shuts down on it
+  instead of depending on pnpm to pass the signal on. Migrations, backups and
+  the workers still run through pnpm; nothing to change in `compose.yaml`.
 - Code cleanup without visible changes: every admin-only action uses one
   shared realm-admin check, every card that changes hands goes through one
   helper that also writes its ownership history, and the old collector rank
@@ -204,6 +210,8 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
   realm has no opening cooldown.
 - Typing a gem amount in a trade offer no longer shows a leading 0 ("0500"):
   the field starts empty.
+- The backup guide still named schema 0030 and 34 backed-up tables; it is
+  0033 and 40.
 - The character glossary and the character removal review stay fast right
   after a big import (a new realm, Grow the roster). Until PostgreSQL refreshed
   its statistics, the first glossary page could take most of a second on a

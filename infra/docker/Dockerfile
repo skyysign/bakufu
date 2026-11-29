@@ -8,4 +8,7 @@ ENV NODE_ENV=production
 RUN mkdir -p /var/lib/card-engine-monitor && chown node:node /var/lib/card-engine-monitor && chmod 700 /var/lib/card-engine-monitor
 USER node
 EXPOSE 3000
-CMD ["pnpm", "start"]
+# The website runs Next.js as process 1, without pnpm wrapper processes: about
+# 170 MB less memory, and `docker stop` reaches Next.js for a clean shutdown.
+# One-off commands (migrations, backups, workers) still run through pnpm.
+CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start", "apps/web"]
