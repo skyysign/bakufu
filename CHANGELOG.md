@@ -210,6 +210,10 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
   realm has no opening cooldown.
 - Typing a gem amount in a trade offer no longer shows a leading 0 ("0500"):
   the field starts empty.
+- Next.js 16.4.6 instead of 16.4.3, which had 7 known moderate security
+  advisories (in features Bakufu does not use, as far as we can tell: `use
+  cache`, the edge runtime, the image optimizer, forwarded responses). The
+  production dependencies now have no known advisories.
 - The backup guide still named schema 0030 and 34 backed-up tables; it is
   0033 and 40.
 - The character glossary and the character removal review stay fast right
