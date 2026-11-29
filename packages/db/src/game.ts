@@ -48,6 +48,20 @@ import {
   type RealmMember,
 } from './member-profiles';
 
+/**
+ * The account must be an admin of this realm (checked on the server for every
+ * admin action). Returns the membership like requireMember.
+ */
+export async function requireRealmAdmin(
+  tx: Transaction,
+  realmId: string,
+  accountId: string,
+  message = 'Realm administrator access is required.',
+) {
+  const member = await requireMember(tx, realmId, accountId);
+  if (member.role !== 'admin') throw new GameError('FORBIDDEN', message, 403);
+  return member;
+}
 export async function requireMember(tx: Transaction, realmId: string, accountId: string) {
   const member = (
     await tx.query(

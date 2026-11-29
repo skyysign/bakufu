@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { tiers, type Tier } from '../../config/src/index';
 import { GameError } from '../../core/src/index';
 import { transaction, type Database, type Transaction } from './connection';
-import { requireMember } from './game';
+import { requireMember, requireRealmAdmin } from './game';
 
 /** Longest custom reveal sound; the browser trims longer uploads before sending. */
 export const tierSoundMaxSeconds = 30;
@@ -75,11 +75,15 @@ export function wavDuration(bytes: Uint8Array): number {
   return Math.max(1, Math.round(seconds * 1000));
 }
 
-async function requireRealmAdmin(tx: Transaction, actorId: string, realmId: string) {
+async function lockSoundsRealm(tx: Transaction, actorId: string, realmId: string) {
   const realm = (await tx.query('SELECT id FROM realms WHERE id=$1 FOR UPDATE', [realmId])).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can change reveal sounds.', 403);
+  await requireRealmAdmin(
+    tx,
+    realmId,
+    actorId,
+    'Only a realm administrator can change reveal sounds.',
+  );
 }
 
 /** Which tiers have a custom sound (no audio bytes); part of the realm view. */
@@ -120,7 +124,7 @@ export async function setTierSound(
     throw new GameError('SOUND_TOO_LARGE', 'The prepared sound is too large.');
   const durationMs = wavDuration(bytes);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, actorId, realmId);
+    await lockSoundsRealm(tx, actorId, realmId);
     await tx.query(
       `INSERT INTO realm_tier_sounds(realm_id,tier,file_name,duration_ms,audio,rights_confirmed,updated_by,updated_at)
       VALUES($1,$2,$3,$4,$5,true,$6,clock_timestamp())
@@ -141,7 +145,7 @@ export async function removeTierSound(
   [actorId, realmId].forEach((value) => z.uuid().parse(value));
   const parsed = z.enum(tiers).parse(tier);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, actorId, realmId);
+    await lockSoundsRealm(tx, actorId, realmId);
     await tx.query('DELETE FROM realm_tier_sounds WHERE realm_id=$1 AND tier=$2', [
       realmId,
       parsed,
@@ -238,7 +242,7 @@ export async function setCharacterSound(
   const upload = characterUploadSchema.parse(input);
   const { bytes, durationMs } = decodeUpload(upload.audio);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, actorId, realmId);
+    await lockSoundsRealm(tx, actorId, realmId);
     const character = (
       await tx.query('SELECT 1 FROM characters WHERE realm_id=$1 AND id=$2', [realmId, upload.characterId])
     ).rowCount;
@@ -263,7 +267,7 @@ export async function removeCharacterSound(
   [actorId, realmId].forEach((value) => z.uuid().parse(value));
   const id = z.uuid().parse(characterId);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, actorId, realmId);
+    await lockSoundsRealm(tx, actorId, realmId);
     await tx.query('DELETE FROM realm_character_sounds WHERE realm_id=$1 AND character_id=$2', [
       realmId,
       id,

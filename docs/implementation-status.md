@@ -145,7 +145,8 @@ can grow a MyAnimeList realm with the popular-roster walk and remove characters
 `tests/support/roster-tools-browser.ts`.
 
 Ordinary requests read the realm's roster from a per-process cache that
-PostgreSQL verifies by fingerprint in the same transaction (`roster-cache.ts`),
+PostgreSQL verifies by fingerprint in the same transaction (`roster-cache.ts`:
+a digest of the rows' IDs and row versions, so the check is cheap),
 and the Live pulls poll asks only whether a newer big pull exists (older pulls
 load 12 at a time only when someone scrolls back), so database
 transfer stays small on hosted plans with transfer caps (Neon Free: 5 GB a

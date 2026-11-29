@@ -9,7 +9,7 @@ import {
   type PackGroup,
 } from '../../core/src/index';
 import { transaction, type Database, type Transaction } from './connection';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 
 /** Hard ceiling for category packs in one realm (All Characters is extra). */
 export const maximumRealmCategoryPacks = 30;
@@ -55,13 +55,12 @@ const additionSchema = z.strictObject({
     .max(maximumRealmCategoryPacks),
 });
 
-async function requireRealmAdmin(tx: Transaction, actorId: string, realmId: string, lock: boolean) {
+async function packAdminConfig(tx: Transaction, actorId: string, realmId: string, lock: boolean) {
   const realm = (
     await tx.query(`SELECT config FROM realms WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [realmId])
   ).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can manage packs.', 403);
+  await requireRealmAdmin(tx, realmId, actorId, 'Only a realm administrator can manage packs.');
   return parseRealmConfig(realm.config);
 }
 async function categorySizes(tx: Transaction, realmId: string) {
@@ -84,7 +83,7 @@ export async function realmPackPlan(
   return transaction(
     db,
     async (tx) => {
-      const config = await requireRealmAdmin(tx, actorId, realmId, false);
+      const config = await packAdminConfig(tx, actorId, realmId, false);
       const packs = presentPacks(
         (
           await tx.query(
@@ -133,7 +132,7 @@ export async function addRealmPacks(
   [actorId, realmId].forEach((value) => z.uuid().parse(value));
   const request = additionSchema.parse(input);
   return transaction(db, async (tx) => {
-    const config = await requireRealmAdmin(tx, actorId, realmId, true);
+    const config = await packAdminConfig(tx, actorId, realmId, true);
     const requestedCategories = request.packs.map((pack) => pack.category);
     const requestedNames = request.packs.map((pack) => pack.name.toLowerCase());
     if (new Set(requestedCategories).size !== requestedCategories.length)
@@ -234,7 +233,7 @@ export async function retireRealmPack(
   [actorId, realmId].forEach((value) => z.uuid().parse(value));
   const id = z.uuid().parse(packId);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, actorId, realmId, true);
+    await packAdminConfig(tx, actorId, realmId, true);
     const pack = (
       await tx.query(
         `SELECT id,name,category FROM packs p WHERE realm_id=$1 AND id=$2 AND (to_jsonb(p)->>'retired_at') IS NULL`,

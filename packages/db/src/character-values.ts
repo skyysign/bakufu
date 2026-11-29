@@ -12,7 +12,7 @@ import {
 } from '../../core/src/index';
 import { catalogSchema } from '../../importers/src/json';
 import { transaction, type Database, type Transaction } from './connection';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 import { realmRoster, type Roster } from './roster-cache';
 
 export async function characterValuesForRealm(
@@ -83,12 +83,12 @@ async function popularityReview(tx: Transaction, actorId: string, realmId: strin
   const catalog = catalogSchema.parse(input);
   const realm = (await tx.query('SELECT id FROM realms WHERE id=$1 FOR UPDATE', [realmId])).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError(
-      'FORBIDDEN',
-      'Only a realm administrator can restore catalog popularity.',
-      403,
-    );
+  await requireRealmAdmin(
+    tx,
+    realmId,
+    actorId,
+    'Only a realm administrator can restore catalog popularity.',
+  );
   const saved = (
     await tx.query(
       "SELECT id,source_key,popularity,provenance->>'source' AS source,provenance->>'revision' AS revision FROM characters WHERE realm_id=$1 ORDER BY id",

@@ -223,24 +223,6 @@ export function normalizeJikanCatalog(
     );
   }
 }
-export const catalogProviders = [
-  {
-    id: 'anilist',
-    name: 'AniList',
-    source: 'anilist',
-    live: true,
-    terms: 'https://docs.anilist.co/guide/terms-of-use',
-    maximumSelected: 25,
-  },
-  {
-    id: 'jikan',
-    name: 'Jikan / MyAnimeList JSON',
-    source: 'mal',
-    live: false,
-    terms: 'https://jikan.moe/terms',
-    maximumSelected: 1000,
-  },
-] as const;
 // One exact-ID request, no pagination, search sweep, images, descriptions or user data.
 const aniListQuery = `query SelectedCharacters($ids:[Int],$type:MediaType){Page(page:1,perPage:25){characters(id_in:$ids){id name{full} favourites media(page:1,perPage:5,type:$type,sort:POPULARITY_DESC){nodes{type title{english romaji} genres}}}}}`;
 export async function boundedJson(response: Response) {

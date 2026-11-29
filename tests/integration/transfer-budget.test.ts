@@ -15,6 +15,8 @@ import {
 } from '../../packages/db/src/index';
 import { defaultConfig } from '../../packages/config/src/index';
 import { providerCharacterId } from '../../packages/importers/src/providers';
+import { transaction, type Transaction } from '../../packages/db/src/connection';
+import { realmRoster } from '../../packages/db/src/roster-cache';
 import { startPostgres } from '../support/postgres';
 
 // Hosted PostgreSQL (Neon) caps data transfer. These budgets keep ordinary
@@ -186,5 +188,35 @@ describe('database transfer budget', () => {
       rosterSize / 120,
     );
     expect(await bytes(() => getRealmView(measured, player, realm))).toBeLessThan(80_000);
+  });
+
+  it('sees each change inside one transaction, also a second update of the same character', async () => {
+    // The cache checks row versions (writing transaction and storage slot), so
+    // two updates by one transaction are told apart, and a rollback is too.
+    const id = providerCharacterId('mal', 910000001);
+    const original = (await transaction(measured, (tx) => realmRoster(tx, realm))).byId.get(id)!
+      .character.name;
+    const rename = (tx: Transaction, name: string) =>
+      tx.query('UPDATE characters SET name=$3 WHERE realm_id=$1 AND id=$2', [realm, id, name]);
+    const undo = new Error('Roll back the fixture rename.');
+    await expect(
+      transaction(measured, async (tx) => {
+        await rename(tx, 'Original Renamed Once');
+        expect((await realmRoster(tx, realm)).byId.get(id)!.character.name).toBe(
+          'Original Renamed Once',
+        );
+        await rename(tx, 'Original Renamed Twice');
+        expect((await realmRoster(tx, realm)).byId.get(id)!.character.name).toBe(
+          'Original Renamed Twice',
+        );
+        throw undo;
+      }),
+    ).rejects.toBe(undo);
+    expect(
+      (await transaction(measured, (tx) => realmRoster(tx, realm))).byId.get(id)!.character.name,
+    ).toBe(original);
+    expect((await getRealmView(measured, player, realm)).catalog).toEqual(
+      await catalogFromDatabase(player),
+    );
   });
 });

@@ -25,7 +25,6 @@ function mediumCategory(type: 'ANIME' | 'MANGA', country?: string | null, format
   if (type === 'ANIME') return country === 'CN' ? 'Donghua' : 'Anime';
   return country === 'KR' ? 'Manhwa' : country === 'CN' || country === 'TW' ? 'Manhua' : 'Manga';
 }
-export const aniListStepDelayMs = 2500;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const identifier = z.number().int().positive().max(2147483647);

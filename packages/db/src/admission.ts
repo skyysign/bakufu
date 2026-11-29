@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { GameError } from '../../core/src/index';
 import { transaction, type Database, type Transaction } from './connection';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 
 const snowflake = z.string().regex(/^[0-9]{17,20}$/);
 export const admissionPolicySchema = z
@@ -103,8 +103,7 @@ export async function configureAdmission(
   return transaction(db, async (tx) => {
     if (!(await tx.query('SELECT 1 FROM realms WHERE id=$1 FOR UPDATE', [realmId])).rowCount)
       throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-    if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-      throw new GameError('FORBIDDEN', 'Realm administrator access is required.', 403);
+    await requireRealmAdmin(tx, realmId, actorId);
     const prior = (
       await tx.query(
         'SELECT fingerprint,result FROM realm_admission_changes WHERE realm_id=$1 AND account_id=$2 AND request_key=$3',

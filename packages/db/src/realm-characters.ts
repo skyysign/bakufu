@@ -9,7 +9,7 @@ import {
 } from '../../importers/src/index';
 import { transaction, type Database, type Transaction } from './connection';
 import { requireInstanceAdmin } from './auth';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 
 /** Characters one addition request may install (a series cast is at most 50). */
 export const realmCharacterAdditionLimit = 200;
@@ -88,8 +88,7 @@ async function catalogContext(
     await tx.query(`SELECT config FROM realms WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [realmId])
   ).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can add characters.', 403);
+  await requireRealmAdmin(tx, realmId, actorId, 'Only a realm administrator can add characters.');
   const config = parseRealmConfig(realm.config);
   const primary = (
     await tx.query(

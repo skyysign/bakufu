@@ -54,12 +54,17 @@ export async function browseRealmCatalog(
       const rank =
         stored.schemaVersion >= 7 ? await purchasedCollectorRank(tx, realmId, actorId) : 0;
       const effectiveConfig = await effectiveMemberConfig(tx, realmId, actorId, config, rank);
+      // Each character looks up its active card through the (realm, character)
+      // index (LIMIT 1 keeps PostgreSQL from turning it back into a join; there
+      // is at most one active card per character). A plain join let the planner, with stale statistics after a big
+      // import, scan every active card once per character (about 0.8 s per page
+      // for 3,000 characters and 1,400 cards).
       const rows = (
         await tx.query(
           `WITH catalog AS (
             SELECT c.id,c.source_key AS "sourceKey",c.name,c.series,c.categories,c.tier,c.provenance->'artwork' AS artwork,
               CASE WHEN owned.owner_id=$2 THEN 'yours' WHEN owned.id IS NOT NULL THEN 'claimed' ELSE 'available' END AS status
-            FROM characters c LEFT JOIN cards owned ON owned.realm_id=c.realm_id AND owned.character_id=c.id AND owned.recycled_at IS NULL
+            FROM characters c LEFT JOIN LATERAL (SELECT o.id,o.owner_id FROM cards o WHERE o.realm_id=c.realm_id AND o.character_id=c.id AND o.recycled_at IS NULL LIMIT 1) owned ON true
             WHERE c.realm_id=$1 AND c.retired_at IS NULL
               AND ($3='' OR strpos(lower(c.name || ' ' || c.series || ' ' || array_to_string(c.categories,' ')),lower($3))>0)
               AND ($4='all' OR c.tier=$4)
@@ -84,7 +89,7 @@ export async function browseRealmCatalog(
         (options.offset > 0
           ? (
               await tx.query(
-                `SELECT count(*)::int AS total FROM characters c LEFT JOIN cards owned ON owned.realm_id=c.realm_id AND owned.character_id=c.id AND owned.recycled_at IS NULL
+                `SELECT count(*)::int AS total FROM characters c LEFT JOIN LATERAL (SELECT o.id,o.owner_id FROM cards o WHERE o.realm_id=c.realm_id AND o.character_id=c.id AND o.recycled_at IS NULL LIMIT 1) owned ON true
                 WHERE c.realm_id=$1 AND c.retired_at IS NULL
                   AND ($3='' OR strpos(lower(c.name || ' ' || c.series || ' ' || array_to_string(c.categories,' ')),lower($3))>0)
                   AND ($4='all' OR c.tier=$4)

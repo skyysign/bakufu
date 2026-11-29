@@ -7,6 +7,7 @@ import {
   type CharacterValue,
   type TradeOffer,
 } from '../../core/src/index';
+import { moveCard } from './card-transfers';
 import { characterValuesForRealm } from './character-values';
 import { purchasedCollectorRank } from './rank-state';
 import { effectiveMemberConfig } from './rank-track-state';
@@ -219,21 +220,7 @@ async function completeSale(
       'INSERT INTO trade_cards(realm_id,trade_id,offer_version,card_id,account_id,released_at) VALUES($1,$2,$3,$4,$5,$6)',
       [realmId, tradeId, version, card.id, sellerId, now],
     );
-  const sequence = (
-    await tx.query(
-      'SELECT COALESCE(max(sequence),0)+1 AS next FROM card_transfers WHERE realm_id=$1 AND card_id=$2',
-      [realmId, card.id],
-    )
-  ).rows[0].next;
-  await tx.query(
-    'INSERT INTO card_transfers(realm_id,id,trade_id,card_id,sequence,from_id,to_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-    [realmId, randomUUID(), tradeId, card.id, sequence, sellerId, buyerId, now],
-  );
-  await tx.query('UPDATE cards SET owner_id=$3 WHERE realm_id=$1 AND id=$2', [
-    realmId,
-    card.id,
-    buyerId,
-  ]);
+  await moveCard(tx, realmId, card.id, { from: sellerId, to: buyerId, at: now, tradeId });
   await tx.query(
     `INSERT INTO xp_ledger(realm_id,id,account_id,reason,amount,policy_version,character_id,card_id,trade_id,created_at)
     SELECT $1,$2,$3,'trade_collection',0,1,$4,$5,$6,$7 WHERE NOT EXISTS(SELECT 1 FROM xp_ledger WHERE realm_id=$1 AND account_id=$3 AND character_id=$4 AND reason IN('first_collection','trade_collection'))`,

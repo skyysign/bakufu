@@ -123,6 +123,19 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
 
 ### Changed
 
+- **Lighter on the server**: the server keeps each realm's character list in
+  memory and asked PostgreSQL on every request whether it was still current
+  by hashing every character. It now compares row versions instead, about
+  1.5 ms instead of 20 ms for 3,000 characters. On such a realm a page load
+  takes about 19 ms instead of 35, Live pulls 11 instead of 27, a profile 8
+  instead of 24, opening 10 packs 17 instead of 33 and recycling 10 instead
+  of 27 (measured locally).
+- Code cleanup without visible changes: every admin-only action uses one
+  shared realm-admin check, every card that changes hands goes through one
+  helper that also writes its ownership history, and the old collector rank
+  screen (unused for a while) plus a few unused constants are gone. The rank
+  rules in Administration now describe perks with the same words as the
+  Ranks page ("20 gems off every pack", "+4 recycling gems").
 - The collection remembers the sort you chose (in this browser) instead of
   always starting with "Recently collected".
 - The Ranks page shows cooldown cuts in minutes and hours ("1 h 12 min less
@@ -191,6 +204,11 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
   realm has no opening cooldown.
 - Typing a gem amount in a trade offer no longer shows a leading 0 ("0500"):
   the field starts empty.
+- The character glossary and the character removal review stay fast right
+  after a big import (a new realm, Grow the roster). Until PostgreSQL refreshed
+  its statistics, the first glossary page could take most of a second on a
+  3,000-character realm because every character was compared with every owned
+  card; each character now looks up its card through the index (about 14 ms).
 - The roster size slider's labels (100, 1,000, 10,000, …) now sit where the
   handle is for those sizes, and the slider fill ends at the handle.
 

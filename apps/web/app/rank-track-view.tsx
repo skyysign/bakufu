@@ -15,18 +15,25 @@ export function durationText(seconds: number) {
       .join(' ') || '0 s'
   );
 }
-/** Perk texts; an opening-cooldown cut is left out while the realm has no opening cooldown. */
-function benefitsText(benefits: RankTracksView['benefits'], openingCooldown: boolean) {
+/**
+ * A rank level's perks as short texts, the same on the Ranks page and in the
+ * admin rules. An opening-cooldown cut is left out while there is no opening
+ * cooldown to shorten.
+ */
+export function rankPerkTexts(
+  benefits: RankTracksView['benefits'],
+  openingCooldown: boolean,
+): string[] {
   return [
-    benefits.packDiscount ? `${benefits.packDiscount} gems off every pack` : null,
-    benefits.recycleBonus ? `+${benefits.recycleBonus} recycling gems` : null,
-    benefits.wishlistSlots ? `+${benefits.wishlistSlots} wishlist slots` : null,
+    benefits.packDiscount ? `${benefits.packDiscount.toLocaleString()} gems off every pack` : '',
+    benefits.recycleBonus ? `+${benefits.recycleBonus.toLocaleString()} recycling gems` : '',
+    benefits.wishlistSlots ? `+${benefits.wishlistSlots} wishlist slots` : '',
     benefits.gemClaimReductionSeconds
       ? `free gems ${durationText(benefits.gemClaimReductionSeconds)} sooner`
-      : null,
-    benefits.cooldownReductionSeconds && openingCooldown
+      : '',
+    benefits.cooldownReductionSeconds > 0 && openingCooldown
       ? `${durationText(benefits.cooldownReductionSeconds)} less opening cooldown`
-      : null,
+      : '',
   ].filter(Boolean);
 }
 export function RankTracks({
@@ -154,14 +161,14 @@ export function RankTracks({
                   <p className="rank-current-benefits">
                     <span>Active perks</span>
                     {track.level
-                      ? benefitsText(track.benefits, openingCooldown).join(' · ') || 'None'
+                      ? rankPerkTexts(track.benefits, openingCooldown).join(' · ') || 'None'
                       : 'None yet'}
                   </p>
                   {track.next && (
                     <div className="rank-next-benefits">
                       <span>Level {track.next.level} unlocks</span>
                       <ul>
-                        {benefitsText(track.next.benefits, openingCooldown).map((text) => (
+                        {rankPerkTexts(track.next.benefits, openingCooldown).map((text) => (
                           <li key={text}>{text}</li>
                         ))}
                       </ul>

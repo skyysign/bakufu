@@ -10,7 +10,7 @@ import {
   type Tier,
 } from '../../config/src/index';
 import { GameError } from '../../core/src/errors';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 
 const tierChangeSchema = z.strictObject({
@@ -24,8 +24,12 @@ async function review(tx: Transaction, actorId: string, realmId: string) {
     await tx.query('SELECT config,config_revision FROM realms WHERE id=$1 FOR UPDATE', [realmId])
   ).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can rebalance this realm.', 403);
+  await requireRealmAdmin(
+    tx,
+    realmId,
+    actorId,
+    'Only a realm administrator can rebalance this realm.',
+  );
   const before = parseRealmConfig(realm.config);
   const after: RealmConfig = {
     ...before,

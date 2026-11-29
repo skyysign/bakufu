@@ -9,7 +9,7 @@ import {
   type SettingsPreview,
   type SettingsResult,
 } from '../../core/src/index';
-import { eligiblePool, requireMember } from './game';
+import { eligiblePool, requireRealmAdmin } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 import { purchasedRankTrackLevels } from './rank-track-state';
 
@@ -18,9 +18,7 @@ async function adminRealm(tx: Transaction, actorId: string, realmId: string) {
     await tx.query('SELECT config,config_revision FROM realms WHERE id=$1 FOR UPDATE', [realmId])
   ).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  const member = await requireMember(tx, realmId, actorId);
-  if (member.role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can change settings.', 403);
+  await requireRealmAdmin(tx, realmId, actorId, 'Only a realm administrator can change settings.');
   return { config: parseRealmConfig(realm.config), revision: realm.config_revision as number };
 }
 // Fame floors re-tier characters, so they change only through the rarity

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { GameError } from '../../core/src/index';
 import { transaction, type Database, type Transaction } from './connection';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 import type { RealmMember } from './member-profiles';
 
 export type RealmAdmin = RealmMember & {
@@ -23,11 +23,6 @@ const roleChangeSchema = z.strictObject({
   tradeCode: z.uuid(),
   role: z.enum(['admin', 'player']),
 });
-
-async function requireRealmAdmin(tx: Transaction, realmId: string, actorId: string) {
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Realm administrator access is required.', 403);
-}
 
 async function realmAdmins(tx: Transaction, realmId: string, actorId: string) {
   return (

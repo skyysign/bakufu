@@ -16,7 +16,6 @@ import { fameFloorsSchema, defaultFameFloors, disabledFameFloors } from './fame-
 export * from './fame-floors';
 export * from './profile';
 
-export const legacyTiers = ['common', 'uncommon', 'rare'] as const;
 export const tiers = ['common', 'uncommon', 'rare', 'epic', 'legendary'] as const;
 export type Tier = (typeof tiers)[number];
 // Optional initial pack selection. Gameplay rules remain in the realm config.

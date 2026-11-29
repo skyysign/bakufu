@@ -86,8 +86,6 @@ export function inferCharacterGender(about: string | null | undefined): Characte
   return null;
 }
 export { jikanPacing };
-/** Spacing for the legacy Jikan API (the slower of the two services). */
-export const jikanStepDelayMs = jikanPacing.jikan.delayMs;
 export const jikanCharactersPerWork = 50;
 
 /** MyAnimeList lists names as 'Family, Given'. Show the order fans use. */

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { GameError } from '../../core/src/index';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
+import { moveCard } from './card-transfers';
 import { transaction, type Database, type Transaction } from './connection';
 import { releaseExpiredTrades } from './trade-state';
 
@@ -128,18 +129,23 @@ function memberLabel(name: string | null, code: string) {
   return name ?? `Member ${code.slice(0, 8)}`;
 }
 
-async function requireRealmAdmin(tx: Transaction, realmId: string, actorId: string, lock: boolean) {
+async function lockCollectionsRealm(
+  tx: Transaction,
+  realmId: string,
+  actorId: string,
+  lock: boolean,
+) {
   if (
     !(await tx.query(`SELECT id FROM realms WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [realmId]))
       .rowCount
   )
     throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError(
-      'FORBIDDEN',
-      'Only a realm administrator can manage player collections.',
-      403,
-    );
+  await requireRealmAdmin(
+    tx,
+    realmId,
+    actorId,
+    'Only a realm administrator can manage player collections.',
+  );
 }
 
 async function memberByCode(tx: Transaction, realmId: string, code: string) {
@@ -177,7 +183,7 @@ export async function adminMemberCollection(
   return transaction(
     db,
     async (tx) => {
-      await requireRealmAdmin(tx, realmId, actor, false);
+      await lockCollectionsRealm(tx, realmId, actor, false);
       const member = await memberByCode(tx, realmId, code),
         account = member.account_id;
       const iso = (value: Date) => value.toISOString();
@@ -319,7 +325,7 @@ export async function adminCollectionCommand(
     realmId = uuid.parse(realmIdInput),
     command = commandSchema.parse(input);
   return transaction(db, async (tx) => {
-    await requireRealmAdmin(tx, realmId, actor, true);
+    await lockCollectionsRealm(tx, realmId, actor, true);
     const previous = (
       await tx.query(
         'SELECT kind,account_id,card_id,amount,note,result FROM admin_collection_actions WHERE realm_id=$1 AND actor_id=$2 AND request_key=$3',
@@ -516,21 +522,17 @@ export async function adminCollectionCommand(
       ]);
     }
     if (command.kind === 'return_card') {
-      const sequence = (
-        await tx.query(
-          'SELECT COALESCE(max(sequence),0)+1 AS next FROM card_transfers WHERE realm_id=$1 AND card_id=$2',
-          [realmId, cardId],
-        )
-      ).rows[0].next;
-      await tx.query(
-        'INSERT INTO card_transfers(realm_id,id,trade_id,admin_action_id,card_id,sequence,from_id,to_id,created_at) VALUES($1,$2,NULL,$3,$4,$5,$6,$7,$8)',
-        [realmId, randomUUID(), actionId, cardId, sequence, fromId, member.account_id, now],
-      );
-      await tx.query('UPDATE cards SET owner_id=$3 WHERE realm_id=$1 AND id=$2', [
-        realmId,
-        cardId,
-        member.account_id,
-      ]);
+      // Both were set above for a card return.
+      const card = cardId,
+        holder = fromId;
+      if (card === null || holder === null)
+        throw new Error('A returned card must have a card and a current holder.');
+      await moveCard(tx, realmId, card, {
+        from: holder,
+        to: member.account_id,
+        at: now,
+        adminActionId: actionId,
+      });
     }
     if (amount) {
       await tx.query('UPDATE memberships SET balance=$3 WHERE realm_id=$1 AND account_id=$2', [

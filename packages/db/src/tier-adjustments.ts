@@ -17,7 +17,7 @@ import {
   GameError,
   tierRank,
 } from '../../core/src/index';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 
 /*
@@ -114,8 +114,7 @@ async function adminRealm(tx: Transaction, actorId: string, realmId: string, loc
     )
   ).rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can change rarities.', 403);
+  await requireRealmAdmin(tx, realmId, actorId, 'Only a realm administrator can change rarities.');
   return { config: parseRealmConfig(realm.config), revision: realm.config_revision as number };
 }
 

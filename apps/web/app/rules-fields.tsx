@@ -14,11 +14,10 @@ import {
   rankTracksSchema,
   tiers,
   type RankTrackBasis,
-  type RankTrackBenefits,
   type RealmConfig,
   type Tier,
 } from '@card-engine/config';
-import { durationText } from './rank-track-view';
+import { rankPerkTexts } from './rank-track-view';
 
 /* -------------------------------------------------------------------------- */
 /* Settings layout primitives: every setting is one row, with its label and   */
@@ -682,22 +681,6 @@ function readBasis(form: HTMLFormElement, fallback: RankTrackBasis): RankTrackBa
     ),
   };
 }
-/** Perk texts; an opening-cooldown cut is left out while the rules have no opening cooldown. */
-function perksText(benefits: RankTrackBenefits, openingCooldown: boolean) {
-  return [
-    benefits.packDiscount && `${benefits.packDiscount.toLocaleString()} gems off packs`,
-    benefits.recycleBonus && `+${benefits.recycleBonus.toLocaleString()} gems per recycling`,
-    benefits.wishlistSlots && `+${benefits.wishlistSlots} wishlist slots`,
-    benefits.gemClaimReductionSeconds &&
-      `free gems ${durationText(benefits.gemClaimReductionSeconds)} sooner`,
-    benefits.cooldownReductionSeconds > 0 &&
-      openingCooldown &&
-      `${durationText(benefits.cooldownReductionSeconds)} less opening cooldown`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
 function RankTrackGroup({
   config,
   value,
@@ -753,10 +736,10 @@ function RankTrackGroup({
         levels: track.levels.length,
         from: Math.min(...track.levels.map((level) => level.cost)),
         to: Math.max(...track.levels.map((level) => level.cost)),
-        perks: perksText(
+        perks: rankPerkTexts(
           track.levels[track.levels.length - 1].benefits,
           basis.cooldownSeconds > 0,
-        ),
+        ).join(' · '),
       }));
     } catch {
       return null;

@@ -5,7 +5,7 @@ import { parseRealmConfig } from '../../config/src/index';
 import { effectivePackPrice, GameError, packsForCatalog, xpProgress } from '../../core/src/index';
 import { transaction, type Database } from './connection';
 import { discordIdSchema } from './discord';
-import { openPackInTransaction, requireMember } from './game';
+import { openPackInTransaction, requireMember, requireRealmAdmin } from './game';
 import { purchasedUpgradeRank } from './upgrade-state';
 import {
   discordMessage,
@@ -28,8 +28,7 @@ export async function setDiscordGuild(
     return await transaction(db, async (tx) => {
       if (!(await tx.query('SELECT 1 FROM realms WHERE id=$1 FOR UPDATE', [realmId])).rowCount)
         throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-      if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-        throw new GameError('FORBIDDEN', 'Realm administrator access is required.', 403);
+      await requireRealmAdmin(tx, realmId, actorId);
       const admission = (
         await tx.query(
           "SELECT guild_id FROM realm_admission_policies WHERE realm_id=$1 AND mode='discord_server'",

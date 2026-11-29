@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { parseRealmConfig, type Tier } from '../../config/src/index';
 import { calculateRecycleCredit, GameError } from '../../core/src/index';
 import { requireInstanceAdmin } from './auth';
-import { requireMember } from './game';
+import { requireRealmAdmin } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 import { batchItemKey, recycleOwnedCard, recycleRules } from './recycling';
 import { releaseExpiredTrades } from './trade-state';
@@ -69,8 +69,12 @@ async function requireCatalogAdmin(tx: Transaction, actorId: string, realmId: st
   const realm = (await tx.query('SELECT config FROM realms WHERE id=$1 FOR UPDATE', [realmId]))
     .rows[0];
   if (!realm) throw new GameError('NOT_FOUND', 'Realm not found.', 404);
-  if ((await requireMember(tx, realmId, actorId)).role !== 'admin')
-    throw new GameError('FORBIDDEN', 'Only a realm administrator can remove characters.', 403);
+  await requireRealmAdmin(
+    tx,
+    realmId,
+    actorId,
+    'Only a realm administrator can remove characters.',
+  );
   return realm.config as { schemaVersion: number };
 }
 
@@ -101,7 +105,9 @@ async function review(
           WHEN EXISTS(SELECT 1 FROM trade_cards t WHERE t.realm_id=owned.realm_id AND t.card_id=owned.id AND t.released_at IS NULL) THEN 'trade'
           END AS locked
       FROM characters c
-      LEFT JOIN cards owned ON owned.realm_id=c.realm_id AND owned.character_id=c.id AND owned.recycled_at IS NULL
+      -- One index lookup per character (see catalog-browse.ts); at most one active card.
+      LEFT JOIN LATERAL (SELECT o.realm_id,o.id,o.owner_id FROM cards o WHERE o.realm_id=c.realm_id
+        AND o.character_id=c.id AND o.recycled_at IS NULL LIMIT 1) owned ON true
       LEFT JOIN discord_profiles p ON p.account_id=owned.owner_id
       WHERE c.realm_id=$1 AND c.retired_at IS NULL
         AND (CASE WHEN $2::uuid[] IS NULL THEN NOT (c.provenance ? 'artwork') ELSE c.id=ANY($2::uuid[]) END)
