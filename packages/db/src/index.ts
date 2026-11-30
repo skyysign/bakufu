@@ -115,6 +115,9 @@ export { grantAdminGems } from './admin-gems';
 export {
   adminMemberCollection,
   adminCollectionCommand,
+  undoRecycling,
+  recyclingUndoMinutes,
+  type RecyclingUndoInput,
   type AdminMemberCollection,
   type AdminCollectionReceipt,
   type AdminCollectionCommand,

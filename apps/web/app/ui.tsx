@@ -193,6 +193,8 @@ export function Dashboard({
     }
   }
   const [collectionView, setCollectionView] = useState<'cards' | 'series'>('cards');
+  // Collection → Series: the series whose cards (and missing characters) are shown.
+  const [collectionSeries, setCollectionSeries] = useState<string | null>(null);
   const [packSearch, setPackSearch] = useState('');
   const [adminMode, setAdminMode] = useState(true);
   const canAdmin = account.instanceAdmin || view?.role === 'admin';
@@ -366,6 +368,22 @@ export function Dashboard({
       throw error;
     }
   }
+  // Undoing a recycling from the opening results. A request whose outcome is
+  // unknown keeps its key, so a retry never undoes twice.
+  const undoRecycleKeys = useRef(new Map<string, string>());
+  async function undoRecycleFromReveal(cardId: string) {
+    if (!view) throw new Error('This realm is not available.');
+    const requestKey = undoRecycleKeys.current.get(cardId) ?? crypto.randomUUID();
+    undoRecycleKeys.current.set(cardId, requestKey);
+    try {
+      await post('recycle/undo', { realmId: view.id, cardId, requestKey });
+      undoRecycleKeys.current.delete(cardId);
+      router.refresh();
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500) undoRecycleKeys.current.delete(cardId);
+      throw error;
+    }
+  }
   // Recycles the selected cards in batches of up to 50, each all-or-nothing
   // with its own request key. A batch whose outcome is unknown (network or
   // server error) keeps its key, so Retry continues without paying twice.
@@ -507,6 +525,7 @@ export function Dashboard({
     .filter(
       (card) =>
         (collectionTier === 'all' || card.tier === collectionTier) &&
+        (!collectionSeries || card.series === collectionSeries) &&
         `${card.name} ${card.series} ${card.categories.join(' ')}`
           .toLowerCase()
           .includes(collectionSearch.trim().toLowerCase()),
@@ -705,6 +724,7 @@ export function Dashboard({
                 dismissReveal={dismissReveal}
                 customSounds={customSounds}
                 recycleFromReveal={recycleFromReveal}
+                undoRecycleFromReveal={undoRecycleFromReveal}
                 pending={pending}
                 packCount={packCount}
                 setPackCount={setPackCount}
@@ -741,6 +761,8 @@ export function Dashboard({
                   setCollectionTier,
                   collectionSort,
                   changeCollectionSort,
+                  collectionSeries,
+                  setCollectionSeries,
                 }}
                 selection={{
                   selecting,

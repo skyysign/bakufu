@@ -507,7 +507,7 @@ export async function tradePartnerCards(
           EXISTS(SELECT 1 FROM market_listings ml WHERE ml.realm_id=owned.realm_id AND ml.card_id=owned.id AND ml.status='active') AS "listedForSale"
           FROM cards owned JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
           WHERE owned.realm_id=$1 AND owned.owner_id=$2 AND owned.recycled_at IS NULL
-          ORDER BY c.name,owned.id`,
+          ORDER BY owned.acquired_at DESC,owned.id`,
           [realmId, partner.account_id],
         )
       ).rows.map(({ artwork, ...row }) => ({

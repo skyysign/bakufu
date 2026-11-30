@@ -78,6 +78,25 @@ all cards in one transaction (if one can't be recycled, none is), every card
 with its own recycling journal and wallet entry, and a retry with the same
 request key replays the stored results. Up to 50 cards per batch.
 
+### Undo a recycling
+
+Recycled one by accident? In the opening results every recycled card shows
+**Undo** next to "Recycled +N" (`POST /api/recycle/undo`, `undoRecycling`).
+It brings the card back to your collection and takes back exactly the gems
+that recycling paid. Rules:
+
+- only your own recycling, within **15 minutes** (`recyclingUndoMinutes`);
+- refused if someone has pulled the character since, if it was removed from
+  the realm, or if you no longer have those gems;
+- one request key per undo: a retry returns the same receipt and never takes
+  gems twice.
+
+An undo is recorded exactly like an admin's **Restore** (Administration →
+Player collections), with the player as the actor and the note "Undone by the
+player after recycling by accident.", so it shows in that history and backups
+check it the same way (no migration). A late retry of the original recycling
+request, single or bulk, never recycles the card again.
+
 ## Configuration and operation contracts
 
 Realm configuration schema version **2** introduced recycling rewards; current

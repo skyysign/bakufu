@@ -14,6 +14,8 @@ const browseSchema = z.strictObject({
   status: z.enum(['all', 'yours', 'claimed', 'available']).default('all'),
   /** Wishlist pickers hide characters this member already wished for. */
   excludeWished: z.boolean().default(false),
+  /** Collection → Series: every character of exactly this series. */
+  series: z.string().trim().max(100).default(''),
   offset: z.number().int().min(0).max(1_000_000).default(0),
   limit: z.number().int().min(1).max(60).default(24),
 });
@@ -56,9 +58,10 @@ export async function browseRealmCatalog(
       const effectiveConfig = await effectiveMemberConfig(tx, realmId, actorId, config, rank);
       // Each character looks up its active card through the (realm, character)
       // index (LIMIT 1 keeps PostgreSQL from turning it back into a join; there
-      // is at most one active card per character). A plain join let the planner, with stale statistics after a big
-      // import, scan every active card once per character (about 0.8 s per page
-      // for 3,000 characters and 1,400 cards).
+      // is at most one active card per character). A plain join let the
+      // planner, with stale statistics after a big import, scan every active
+      // card once per character (about 0.8 s per page for 3,000 characters and
+      // 1,400 cards).
       const rows = (
         await tx.query(
           `WITH catalog AS (
@@ -69,6 +72,7 @@ export async function browseRealmCatalog(
               AND ($3='' OR strpos(lower(c.name || ' ' || c.series || ' ' || array_to_string(c.categories,' ')),lower($3))>0)
               AND ($4='all' OR c.tier=$4)
               AND (NOT $6 OR NOT EXISTS(SELECT 1 FROM wishlist_entries w WHERE w.realm_id=c.realm_id AND w.account_id=$2 AND w.character_id=c.id))
+              AND ($9='' OR c.series=$9)
           )
           SELECT *,count(*) OVER()::int AS total FROM catalog WHERE ($5='all' OR status=$5)
           ORDER BY name,id LIMIT $7 OFFSET $8`,
@@ -81,6 +85,7 @@ export async function browseRealmCatalog(
             options.excludeWished,
             options.limit,
             options.offset,
+            options.series,
           ],
         )
       ).rows;
@@ -94,7 +99,8 @@ export async function browseRealmCatalog(
                   AND ($3='' OR strpos(lower(c.name || ' ' || c.series || ' ' || array_to_string(c.categories,' ')),lower($3))>0)
                   AND ($4='all' OR c.tier=$4)
                   AND (NOT $6 OR NOT EXISTS(SELECT 1 FROM wishlist_entries w WHERE w.realm_id=c.realm_id AND w.account_id=$2 AND w.character_id=c.id))
-                  AND ($5='all' OR CASE WHEN owned.owner_id=$2 THEN 'yours' WHEN owned.id IS NOT NULL THEN 'claimed' ELSE 'available' END=$5)`,
+                  AND ($5='all' OR CASE WHEN owned.owner_id=$2 THEN 'yours' WHEN owned.id IS NOT NULL THEN 'claimed' ELSE 'available' END=$5)
+                  AND ($7='' OR c.series=$7)`,
                 [
                   realmId,
                   actorId,
@@ -102,6 +108,7 @@ export async function browseRealmCatalog(
                   options.tier,
                   options.status,
                   options.excludeWished,
+                  options.series,
                 ],
               )
             ).rows[0].total

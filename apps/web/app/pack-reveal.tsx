@@ -223,6 +223,7 @@ export function PackReveal({
   appearance,
   customSounds,
   onRecycle,
+  onUndoRecycle,
   safeguard = false,
 }: {
   receipt: SuccessfulOpening;
@@ -241,6 +242,8 @@ export function PackReveal({
    * ID. `confirmed` marks a protected (epic/legendary) card the player confirmed.
    */
   onRecycle?: (cardIds: string[], confirmed?: boolean) => Promise<Record<string, number>>;
+  /** Brings back a card recycled from these results (shortly after; it pays the gems back). */
+  onUndoRecycle?: (cardId: string) => Promise<void>;
   /** The realm's recycling safeguard: epic and legendary cards need a second click. */
   safeguard?: boolean;
 }) {
@@ -284,6 +287,30 @@ export function PackReveal({
       setRecycled((current) => ({ ...current, ...credits }));
       setConfirmTier(null);
       setRecycleNote(`${label} recycled: +${credited.toLocaleString()} gems.`);
+    } catch (failure) {
+      setRecycleError((failure as Error).message);
+    } finally {
+      setRecycling(null);
+    }
+  }
+  async function undoRecycle(cardId: string, name: string) {
+    if (!onUndoRecycle || recycling) return;
+    setRecycling(`undo:${cardId}`);
+    setRecycleError('');
+    setRecycleNote('');
+    try {
+      await onUndoRecycle(cardId);
+      const paid = recycled[cardId] ?? 0;
+      setRecycled((current) => {
+        const next = { ...current };
+        delete next[cardId];
+        return next;
+      });
+      setRecycleNote(
+        paid
+          ? `${name} is back in your collection (−${paid.toLocaleString()} gems).`
+          : `${name} is back in your collection.`,
+      );
     } catch (failure) {
       setRecycleError((failure as Error).message);
     } finally {
@@ -518,10 +545,24 @@ export function PackReveal({
                 footer={
                   onRecycle &&
                   (receipt.cardIds[i] in recycled ? (
-                    <p className="reveal-recycled">
-                      <GameIcon name="check" /> Recycled +
-                      {recycled[receipt.cardIds[i]].toLocaleString()}
-                    </p>
+                    <div className="reveal-recycled-row">
+                      <p className="reveal-recycled">
+                        <GameIcon name="check" /> Recycled +
+                        {recycled[receipt.cardIds[i]].toLocaleString()}
+                      </p>
+                      {onUndoRecycle && (
+                        <button
+                          type="button"
+                          className="secondary reveal-undo"
+                          aria-label={`Undo recycling ${character.name}`}
+                          title="Recycled by accident? Bring the card back and pay the gems back."
+                          disabled={!!recycling}
+                          onClick={() => void undoRecycle(receipt.cardIds[i], character.name)}
+                        >
+                          {recycling === `undo:${receipt.cardIds[i]}` ? 'Undoing…' : 'Undo'}
+                        </button>
+                      )}
+                    </div>
                   ) : confirmCard === receipt.cardIds[i] ? (
                     <div
                       className="recycle-confirm"

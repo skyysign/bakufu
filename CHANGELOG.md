@@ -11,6 +11,15 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
 
 ### Added
 
+- **Undo a recycling**: in the opening results, every recycled card has an
+  **Undo** button for 15 minutes. The card comes back and you pay back exactly
+  the gems recycling gave you. It doesn't work if someone has pulled the
+  character since or the gems are gone. Recorded like an admin restore, so it
+  shows in Player collections and backups check it; no migration.
+- **Whole series in the collection**: opening a series from Collection →
+  Series shows your cards of it and, greyed out, the characters you're missing,
+  each with "Owned by <player>" (opens their profile) or "Unclaimed". **All
+  cards** goes back.
 - **Live pulls go further back**: the row on the Packs page keeps its six cards
   (four on tablets, three on phones, now one row there too) and gains round
   newer/older buttons at its sides. They appear when you hover the row or
@@ -123,6 +132,7 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
 
 ### Changed
 
+- The other player's cards in a trade are listed newest first, like your own.
 - **Lighter on the server**: the server keeps each realm's character list in
   memory and asked PostgreSQL on every request whether it was still current
   by hashing every character. It now compares row versions instead, about

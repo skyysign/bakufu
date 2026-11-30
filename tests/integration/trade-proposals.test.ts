@@ -59,7 +59,8 @@ describe('trade proposals', () => {
     const [aCards, bCards] = [(await r.view(r.a)).cards, (await r.view(r.b)).cards];
     const bCode = (await r.view(r.b)).tradeCode;
     const partner = await tradePartnerCards(db, r.a, r.realm, bCode);
-    expect(partner.cards.map((c) => c.cardId).sort()).toEqual(bCards.map((c) => c.cardId).sort());
+    // Newest first, like the partner's own collection.
+    expect(partner.cards.map((c) => c.cardId)).toEqual(bCards.map((c) => c.cardId));
     const created = await command(r, r.a, {
       action: 'create',
       counterpartyCode: bCode,

@@ -158,7 +158,9 @@ Trades are proposals: a player picks both sides (their cards and gems, and the
 other player's cards and gems), sending confirms their side, and the other
 player accepts, counters or declines; requested cards are never locked by an
 offer (protocol 2, migration 0030; older pending trades keep protocol 1). The
-collection has a **Series** view with owned/total per started series. Imported
+collection has a **Series** view with owned/total per started series; opening a
+series shows your cards of it and, greyed out, the rest with who holds them
+("Owned by …" or "Unclaimed", `GET /api/catalog?series=`). Imported
 series carry a medium category (Anime, Manga, Manhwa, …) for medium packs, and
 MyAnimeList realms can tag older series by medium. Covered by
 `tests/integration/trade-proposals.test.ts`, `tests/unit/medium-packs.test.ts`,

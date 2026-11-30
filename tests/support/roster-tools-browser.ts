@@ -113,6 +113,25 @@ export async function verifyRosterTools(
     const after = await getRealmView(db, admin, realm);
     expect(after.cards).toHaveLength(0);
     expect(after.balance).toBeGreaterThan(before);
+    // Recycled by accident: Undo brings the first card back and takes its gems back.
+    const credited = Number(
+      (await first.locator('.reveal-recycled').innerText()).replace(/[^0-9]/g, ''),
+    );
+    await first.getByRole('button', { name: /^Undo recycling / }).click();
+    await expect(
+      reveal.getByRole('status').filter({ hasText: /is back in your collection/ }),
+    ).toBeVisible();
+    await expect(
+      first.getByRole('button', { name: /^Recycle Original Harbor Scout/ }),
+    ).toBeVisible();
+    await expect(reveal.locator('.reveal-recycled')).toHaveCount(4);
+    const undone = await getRealmView(db, admin, realm);
+    expect(undone.cards).toHaveLength(1);
+    expect(undone.balance).toBe(after.balance - credited);
+    // Recycled again, so the checks below start from an empty collection as before.
+    await first.getByRole('button', { name: /^Recycle Original Harbor Scout/ }).click();
+    await expect(reveal.locator('.reveal-recycled')).toHaveCount(5);
+    expect((await getRealmView(db, admin, realm)).cards).toHaveLength(0);
     await page.screenshot({ path: '.test-data/opening-recycle-desktop.png' });
 
     // Grow the roster: two popular series answered by a fixture, 12 new characters.
@@ -250,7 +269,23 @@ export async function verifyRosterTools(
     const series = page.getByRole('region', { name: 'Series', exact: true });
     await expect(series).toContainText('You have cards from 1 of');
     await series.getByRole('button', { name: /collected\. Show these cards$/ }).click();
-    await expect(page.locator('#collection-search')).toHaveValue(single.series);
+    // The series shows your card, then its other characters greyed out with who holds them.
+    const focus = page.getByRole('region', { name: 'Open series', exact: true });
+    await expect(focus).toContainText(single.series);
+    await expect(focus).toContainText(/1 of \d+ collected/);
+    await expect(page.locator('#collection-search')).toHaveValue('');
+    await expect(page.locator('.collection-card:not(.missing)')).toHaveCount(1);
+    const seriesSize = (
+      await db.query(
+        'SELECT count(*)::int AS count FROM characters WHERE realm_id=$1 AND series=$2 AND retired_at IS NULL',
+        [realm, single.series],
+      )
+    ).rows[0].count as number;
+    const missing = page.locator('.collection-card.missing');
+    await expect(missing).toHaveCount(seriesSize - 1);
+    await expect(missing.first()).toContainText('Unclaimed');
+    await focus.getByRole('button', { name: 'All cards', exact: true }).click();
+    await expect(page.locator('.collection-card.missing')).toHaveCount(0);
     await expect(page.locator('.collection-card')).toHaveCount(1);
   } finally {
     await context.close();

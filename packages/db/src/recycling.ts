@@ -20,7 +20,7 @@ import { requireMember } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 import { requireExpectedRevision } from './settings-revision';
 import { releaseExpiredTrades } from './trade-state';
-import { reversedRecycling } from './admin-collections';
+import { anyReversedRecycling, reversedRecycling } from './admin-collections';
 
 /** Cards one batch recycling may include (a 10-pack opening of 5-card packs). */
 export const recycleBatchLimit = 50;
@@ -279,6 +279,14 @@ export async function recycleCards(
         balance: recycled[recycled.length - 1].balance,
       };
     }
+    // Every card of an earlier request was brought back by a restore or undo:
+    // a late retry of it must not recycle them again.
+    if (await anyReversedRecycling(tx, realmId, actorId, keys))
+      throw new GameError(
+        'IDEMPOTENCY_CONFLICT',
+        'This recycling request key was already used for other cards.',
+        409,
+      );
     await requireExpectedRevision(tx, realmId, request.expectedRevision);
     if (realm.config.schemaVersion >= 6) await releaseExpiredTrades(tx, realmId);
     const rules = await recycleRules(tx, realmId, actorId, realm.config);

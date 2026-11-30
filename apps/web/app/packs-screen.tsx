@@ -47,6 +47,7 @@ export function PacksScreen({
   dismissReveal,
   customSounds,
   recycleFromReveal,
+  undoRecycleFromReveal,
   pending,
   packCount,
   setPackCount,
@@ -69,6 +70,7 @@ export function PacksScreen({
   dismissReveal: () => void;
   customSounds: ComponentProps<typeof PackReveal>['customSounds'];
   recycleFromReveal: ComponentProps<typeof PackReveal>['onRecycle'];
+  undoRecycleFromReveal: ComponentProps<typeof PackReveal>['onUndoRecycle'];
   pending: PendingOpening | null;
   packCount: PackCount;
   setPackCount: (count: PackCount) => void;
@@ -104,6 +106,7 @@ export function PacksScreen({
           packName={reveal.packName}
           onDismiss={dismissReveal}
           onRecycle={recycleFromReveal}
+          onUndoRecycle={undoRecycleFromReveal}
           safeguard={view.config.recycleSafeguard}
           onBrowseCollection={() => {
             dismissReveal();

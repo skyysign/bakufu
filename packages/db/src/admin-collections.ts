@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { GameError } from '../../core/src/index';
-import { requireRealmAdmin } from './game';
+import { requireMember, requireRealmAdmin } from './game';
 import { moveCard } from './card-transfers';
 import { transaction, type Database, type Transaction } from './connection';
 import { releaseExpiredTrades } from './trade-state';
@@ -351,215 +351,352 @@ export async function adminCollectionCommand(
         );
       return receipt;
     }
-    const now = (await tx.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
-    const actionId = randomUUID();
-    let amount = 0,
-      cardId: string | null = null,
-      fromId: string | null = null,
-      characterName: string | null = null,
-      recycling: AdminCollectionReceipt['recycling'];
+    return applyCollectionAction(tx, realmId, actor, member, command);
+  });
+}
 
-    if (command.kind === 'restore_card') {
-      const row = (
-        await tx.query(
-          `SELECT owned.id,owned.owner_id,owned.character_id,owned.recycled_at,c.name,c.retired_at,
-            r.id AS recycling_id,r.account_id,r.request_key,r.result,r.config_snapshot,r.created_at
-          FROM cards owned JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
-          LEFT JOIN recyclings r ON r.realm_id=owned.realm_id AND r.card_id=owned.id
-          WHERE owned.realm_id=$1 AND owned.id=$2`,
-          [realmId, command.cardId],
-        )
-      ).rows[0];
-      if (!row || !row.recycled_at || !row.recycling_id || row.account_id !== member.account_id)
-        throw new GameError(
-          'CARD_UNAVAILABLE',
-          'This member has no recycled copy of that card to restore.',
-          404,
-        );
-      if (row.retired_at)
-        throw new GameError(
-          'CHARACTER_REMOVED',
-          'This character was removed from the realm. Add it back under Characters before restoring the card.',
-          409,
-        );
+/** How long after recycling a player can undo it themselves (from the pack results). */
+export const recyclingUndoMinutes = 15;
+const undoSchema = z.strictObject({ cardId: uuid, requestKey: uuid });
+export type RecyclingUndoInput = z.input<typeof undoSchema>;
+
+/**
+ * A player brings back a card they recycled by accident, within
+ * `recyclingUndoMinutes`: the card returns to their collection and they pay
+ * back exactly the gems that recycling gave them. Recorded like an admin
+ * restore (actor = the player), so the history, retries of the old recycling
+ * request and backup checks treat it the same way. Refused when someone has
+ * pulled the character since, it was removed from the realm, or the gems are
+ * no longer there. A retry with the same request key returns the same receipt.
+ */
+export async function undoRecycling(
+  db: Database,
+  actorId: string,
+  realmIdInput: string,
+  input: unknown,
+): Promise<AdminCollectionReceipt> {
+  const actor = uuid.parse(actorId),
+    realmId = uuid.parse(realmIdInput),
+    request = undoSchema.parse(input);
+  return transaction(db, async (tx) => {
+    if (!(await tx.query('SELECT id FROM realms WHERE id=$1 FOR UPDATE', [realmId])).rowCount)
+      throw new GameError('NOT_FOUND', 'Realm not found.', 404);
+    await requireMember(tx, realmId, actor);
+    const previous = (
+      await tx.query(
+        'SELECT kind,account_id,card_id,result FROM admin_collection_actions WHERE realm_id=$1 AND actor_id=$2 AND request_key=$3',
+        [realmId, actor, request.requestKey],
+      )
+    ).rows[0];
+    if (previous) {
       if (
-        (
-          await tx.query(
-            'SELECT 1 FROM cards WHERE realm_id=$1 AND character_id=$2 AND recycled_at IS NULL',
-            [realmId, row.character_id],
-          )
-        ).rowCount
+        previous.kind !== 'restore_card' ||
+        previous.account_id !== actor ||
+        previous.card_id !== request.cardId
       )
         throw new GameError(
-          'CHARACTER_CLAIMED',
-          `${row.name} has been pulled again by someone else, so this copy can’t come back. Return that newer card instead if appropriate.`,
+          'IDEMPOTENCY_CONFLICT',
+          'This request key was already used for a different action.',
           409,
         );
-      const credited = Number(row.result.credited ?? 0);
-      if (command.takeBackGems && credited > 0) {
-        if (member.balance < credited)
-          throw new GameError(
-            'INSUFFICIENT_GEMS',
-            `This member only has ${member.balance.toLocaleString('en-US')} gems, less than the ${credited.toLocaleString('en-US')} gems recycling paid. Restore without taking gems back, or adjust gems separately.`,
-            409,
-          );
-        amount = -credited;
-      }
-      cardId = row.id;
-      characterName = row.name;
-      recycling = {
-        id: row.recycling_id,
-        accountId: row.account_id,
-        requestKey: row.request_key,
-        cardId: row.id,
-        result: row.result,
-        configSnapshot: row.config_snapshot,
-        createdAt: row.created_at.toISOString(),
-      };
-    } else if (command.kind === 'return_card') {
-      await releaseExpiredTrades(tx, realmId);
-      const row = (
-        await tx.query(
-          `SELECT owned.id,owned.owner_id,owned.original_owner_id,owned.recycled_at,c.name FROM cards owned
-          JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
-          WHERE owned.realm_id=$1 AND owned.id=$2`,
-          [realmId, command.cardId],
-        )
-      ).rows[0];
-      if (!row || row.recycled_at)
-        throw new GameError(
-          'CARD_UNAVAILABLE',
-          'That card is no longer in anyone’s collection.',
-          404,
-        );
-      if (row.owner_id === member.account_id)
-        throw new GameError('CARD_UNAVAILABLE', 'This member already has that card.', 409);
-      const earlierOwner =
-        row.original_owner_id === member.account_id ||
-        !!(
-          await tx.query(
-            'SELECT 1 FROM card_transfers WHERE realm_id=$1 AND card_id=$2 AND to_id=$3',
-            [realmId, row.id, member.account_id],
-          )
-        ).rowCount;
-      if (!earlierOwner)
-        throw new GameError(
-          'NOT_PREVIOUS_OWNER',
-          'A card can only be returned to someone who owned it before.',
-          409,
-        );
-      if (
-        (
-          await tx.query(
-            `SELECT 1 FROM trade_cards t JOIN trades tr ON tr.realm_id=t.realm_id AND tr.id=t.trade_id
-            WHERE t.realm_id=$1 AND t.card_id=$2 AND t.released_at IS NULL AND tr.status='pending'`,
-            [realmId, row.id],
-          )
-        ).rowCount ||
-        (
-          await tx.query(
-            "SELECT 1 FROM market_listings WHERE realm_id=$1 AND card_id=$2 AND status='active'",
-            [realmId, row.id],
-          )
-        ).rowCount
+      return receiptSchema.parse(previous.result);
+    }
+    const recycled = (
+      await tx.query(
+        `SELECT r.result,c.name,c.retired_at,
+          clock_timestamp()-r.created_at > make_interval(mins => $4) AS expired,
+          EXISTS(SELECT 1 FROM cards held WHERE held.realm_id=owned.realm_id
+            AND held.character_id=owned.character_id AND held.recycled_at IS NULL) AS claimed
+        FROM recyclings r JOIN cards owned ON owned.realm_id=r.realm_id AND owned.id=r.card_id
+        JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
+        WHERE r.realm_id=$1 AND r.card_id=$2 AND r.account_id=$3`,
+        [realmId, request.cardId, actor, recyclingUndoMinutes],
       )
-        throw new GameError(
-          'CARD_LOCKED',
-          'The current holder has this card in a pending trade or market listing. It has to be withdrawn first.',
-          409,
-        );
-      cardId = row.id;
-      fromId = row.owner_id;
-      characterName = row.name;
-    } else amount = command.amount;
-
-    const balance = member.balance + amount;
-    if (balance < 0)
+    ).rows[0];
+    if (!recycled)
+      throw new GameError('CARD_UNAVAILABLE', 'You have no recycled copy of that card.', 404);
+    if (recycled.expired)
       throw new GameError(
-        'INSUFFICIENT_GEMS',
-        `This member only has ${member.balance.toLocaleString('en-US')} gems.`,
+        'UNDO_EXPIRED',
+        `A recycling can only be undone within ${recyclingUndoMinutes} minutes.`,
         409,
       );
-    if (balance > 2_147_483_647)
-      throw new GameError('WALLET_LIMIT', 'The wallet cannot hold this amount.', 409);
-    const result: AdminCollectionReceipt = {
-      ok: true,
-      actionId,
-      kind: command.kind,
-      memberCode: member.trade_code,
-      cardId,
-      characterName,
-      amount,
-      balance,
-      createdAt: now.toISOString(),
-      ...(recycling ? { recycling } : {}),
+    if (recycled.retired_at)
+      throw new GameError(
+        'CHARACTER_REMOVED',
+        `${recycled.name} was removed from this realm, so the card can’t come back.`,
+        409,
+      );
+    if (recycled.claimed)
+      throw new GameError(
+        'CHARACTER_CLAIMED',
+        `Someone has pulled ${recycled.name} since, so this card can’t come back.`,
+        409,
+      );
+    const code = (
+      await tx.query('SELECT trade_code FROM memberships WHERE realm_id=$1 AND account_id=$2', [
+        realmId,
+        actor,
+      ])
+    ).rows[0].trade_code as string;
+    const member = await memberByCode(tx, realmId, code);
+    const credited = Number(recycled.result.credited ?? 0);
+    if (member.balance < credited)
+      throw new GameError(
+        'INSUFFICIENT_GEMS',
+        `Undoing gives back the ${credited.toLocaleString('en-US')} gems recycling paid; you have ${member.balance.toLocaleString('en-US')}.`,
+        409,
+      );
+    return applyCollectionAction(tx, realmId, actor, member, {
+      kind: 'restore_card',
+      requestKey: request.requestKey,
+      memberCode: code,
+      cardId: request.cardId,
+      takeBackGems: true,
+      note: 'Undone by the player after recycling by accident.',
+    });
+  });
+}
+
+/**
+ * Carries out one collection action for `member` inside the caller's
+ * transaction (realm locked, permission and idempotency already checked):
+ * records it, moves cards and gems, and returns its receipt. Admin repairs and
+ * a player undoing their own recycling both come through here, so restores
+ * check and record the same way.
+ */
+async function applyCollectionAction(
+  tx: Transaction,
+  realmId: string,
+  actor: string,
+  member: Awaited<ReturnType<typeof memberByCode>>,
+  command: z.infer<typeof commandSchema>,
+): Promise<AdminCollectionReceipt> {
+  const now = (await tx.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+  const actionId = randomUUID();
+  let amount = 0,
+    cardId: string | null = null,
+    fromId: string | null = null,
+    characterName: string | null = null,
+    recycling: AdminCollectionReceipt['recycling'];
+
+  if (command.kind === 'restore_card') {
+    const row = (
+      await tx.query(
+        `SELECT owned.id,owned.owner_id,owned.character_id,owned.recycled_at,c.name,c.retired_at,
+          r.id AS recycling_id,r.account_id,r.request_key,r.result,r.config_snapshot,r.created_at
+        FROM cards owned JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
+        LEFT JOIN recyclings r ON r.realm_id=owned.realm_id AND r.card_id=owned.id
+        WHERE owned.realm_id=$1 AND owned.id=$2`,
+        [realmId, command.cardId],
+      )
+    ).rows[0];
+    if (!row || !row.recycled_at || !row.recycling_id || row.account_id !== member.account_id)
+      throw new GameError(
+        'CARD_UNAVAILABLE',
+        'This member has no recycled copy of that card to restore.',
+        404,
+      );
+    if (row.retired_at)
+      throw new GameError(
+        'CHARACTER_REMOVED',
+        'This character was removed from the realm. Add it back under Characters before restoring the card.',
+        409,
+      );
+    if (
+      (
+        await tx.query(
+          'SELECT 1 FROM cards WHERE realm_id=$1 AND character_id=$2 AND recycled_at IS NULL',
+          [realmId, row.character_id],
+        )
+      ).rowCount
+    )
+      throw new GameError(
+        'CHARACTER_CLAIMED',
+        `${row.name} has been pulled again by someone else, so this copy can’t come back. Return that newer card instead if appropriate.`,
+        409,
+      );
+    const credited = Number(row.result.credited ?? 0);
+    if (command.takeBackGems && credited > 0) {
+      if (member.balance < credited)
+        throw new GameError(
+          'INSUFFICIENT_GEMS',
+          `This member only has ${member.balance.toLocaleString('en-US')} gems, less than the ${credited.toLocaleString('en-US')} gems recycling paid. Restore without taking gems back, or adjust gems separately.`,
+          409,
+        );
+      amount = -credited;
+    }
+    cardId = row.id;
+    characterName = row.name;
+    recycling = {
+      id: row.recycling_id,
+      accountId: row.account_id,
+      requestKey: row.request_key,
+      cardId: row.id,
+      result: row.result,
+      configSnapshot: row.config_snapshot,
+      createdAt: row.created_at.toISOString(),
     };
+  } else if (command.kind === 'return_card') {
+    await releaseExpiredTrades(tx, realmId);
+    const row = (
+      await tx.query(
+        `SELECT owned.id,owned.owner_id,owned.original_owner_id,owned.recycled_at,c.name FROM cards owned
+        JOIN characters c ON c.realm_id=owned.realm_id AND c.id=owned.character_id
+        WHERE owned.realm_id=$1 AND owned.id=$2`,
+        [realmId, command.cardId],
+      )
+    ).rows[0];
+    if (!row || row.recycled_at)
+      throw new GameError(
+        'CARD_UNAVAILABLE',
+        'That card is no longer in anyone’s collection.',
+        404,
+      );
+    if (row.owner_id === member.account_id)
+      throw new GameError('CARD_UNAVAILABLE', 'This member already has that card.', 409);
+    const earlierOwner =
+      row.original_owner_id === member.account_id ||
+      !!(
+        await tx.query(
+          'SELECT 1 FROM card_transfers WHERE realm_id=$1 AND card_id=$2 AND to_id=$3',
+          [realmId, row.id, member.account_id],
+        )
+      ).rowCount;
+    if (!earlierOwner)
+      throw new GameError(
+        'NOT_PREVIOUS_OWNER',
+        'A card can only be returned to someone who owned it before.',
+        409,
+      );
+    if (
+      (
+        await tx.query(
+          `SELECT 1 FROM trade_cards t JOIN trades tr ON tr.realm_id=t.realm_id AND tr.id=t.trade_id
+          WHERE t.realm_id=$1 AND t.card_id=$2 AND t.released_at IS NULL AND tr.status='pending'`,
+          [realmId, row.id],
+        )
+      ).rowCount ||
+      (
+        await tx.query(
+          "SELECT 1 FROM market_listings WHERE realm_id=$1 AND card_id=$2 AND status='active'",
+          [realmId, row.id],
+        )
+      ).rowCount
+    )
+      throw new GameError(
+        'CARD_LOCKED',
+        'The current holder has this card in a pending trade or market listing. It has to be withdrawn first.',
+        409,
+      );
+    cardId = row.id;
+    fromId = row.owner_id;
+    characterName = row.name;
+  } else amount = command.amount;
+
+  const balance = member.balance + amount;
+  if (balance < 0)
+    throw new GameError(
+      'INSUFFICIENT_GEMS',
+      `This member only has ${member.balance.toLocaleString('en-US')} gems.`,
+      409,
+    );
+  if (balance > 2_147_483_647)
+    throw new GameError('WALLET_LIMIT', 'The wallet cannot hold this amount.', 409);
+  const result: AdminCollectionReceipt = {
+    ok: true,
+    actionId,
+    kind: command.kind,
+    memberCode: member.trade_code,
+    cardId,
+    characterName,
+    amount,
+    balance,
+    createdAt: now.toISOString(),
+    ...(recycling ? { recycling } : {}),
+  };
+  await tx.query(
+    `INSERT INTO admin_collection_actions(realm_id,id,actor_id,request_key,kind,account_id,card_id,from_id,amount,note,result,created_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      realmId,
+      actionId,
+      actor,
+      command.requestKey,
+      command.kind,
+      member.account_id,
+      cardId,
+      fromId,
+      amount,
+      command.note,
+      result,
+      now,
+    ],
+  );
+  if (recycling) {
+    // The card returns to the same row, so its origin and XP history stay
+    // intact; the undone recycling lives on in this action's receipt.
+    await tx.query('DELETE FROM recyclings WHERE realm_id=$1 AND id=$2', [realmId, recycling.id]);
+    await tx.query('UPDATE cards SET recycled_at=NULL WHERE realm_id=$1 AND id=$2', [
+      realmId,
+      cardId,
+    ]);
+  }
+  if (command.kind === 'return_card') {
+    // Both were set above for a card return.
+    const card = cardId,
+      holder = fromId;
+    if (card === null || holder === null)
+      throw new Error('A returned card must have a card and a current holder.');
+    await moveCard(tx, realmId, card, {
+      from: holder,
+      to: member.account_id,
+      at: now,
+      adminActionId: actionId,
+    });
+  }
+  if (amount) {
+    await tx.query('UPDATE memberships SET balance=$3 WHERE realm_id=$1 AND account_id=$2', [
+      realmId,
+      member.account_id,
+      balance,
+    ]);
     await tx.query(
-      `INSERT INTO admin_collection_actions(realm_id,id,actor_id,request_key,kind,account_id,card_id,from_id,amount,note,result,created_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      "INSERT INTO wallet_ledger(realm_id,id,account_id,operation_key,amount,balance_after,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,'admin_adjustment',$7)",
       [
         realmId,
-        actionId,
-        actor,
-        command.requestKey,
-        command.kind,
+        randomUUID(),
         member.account_id,
-        cardId,
-        fromId,
+        `admin-collection:${actionId}`,
         amount,
-        command.note,
-        result,
+        balance,
         now,
       ],
     );
-    if (recycling) {
-      // The card returns to the same row, so its origin and XP history stay
-      // intact; the undone recycling lives on in this action's receipt.
-      await tx.query('DELETE FROM recyclings WHERE realm_id=$1 AND id=$2', [realmId, recycling.id]);
-      await tx.query('UPDATE cards SET recycled_at=NULL WHERE realm_id=$1 AND id=$2', [
-        realmId,
-        cardId,
-      ]);
-    }
-    if (command.kind === 'return_card') {
-      // Both were set above for a card return.
-      const card = cardId,
-        holder = fromId;
-      if (card === null || holder === null)
-        throw new Error('A returned card must have a card and a current holder.');
-      await moveCard(tx, realmId, card, {
-        from: holder,
-        to: member.account_id,
-        at: now,
-        adminActionId: actionId,
-      });
-    }
-    if (amount) {
-      await tx.query('UPDATE memberships SET balance=$3 WHERE realm_id=$1 AND account_id=$2', [
-        realmId,
-        member.account_id,
-        balance,
-      ]);
-      await tx.query(
-        "INSERT INTO wallet_ledger(realm_id,id,account_id,operation_key,amount,balance_after,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,'admin_adjustment',$7)",
-        [
-          realmId,
-          randomUUID(),
-          member.account_id,
-          `admin-collection:${actionId}`,
-          amount,
-          balance,
-          now,
-        ],
-      );
-    }
-    return result;
-  });
+  }
+  return result;
 }
 
 async function hasAdminActions(tx: Transaction) {
   return (await tx.query("SELECT to_regclass('admin_collection_actions') IS NOT NULL AS present"))
     .rows[0].present as boolean;
+}
+
+/** True when a restore undid a recycling made with any of these request keys. */
+export async function anyReversedRecycling(
+  tx: Transaction,
+  realmId: string,
+  accountId: string,
+  requestKeys: readonly string[],
+) {
+  if (!requestKeys.length || !(await hasAdminActions(tx))) return false;
+  return !!(
+    await tx.query(
+      `SELECT 1 FROM admin_collection_actions WHERE realm_id=$1 AND kind='restore_card'
+      AND account_id=$2 AND result->'recycling'->>'requestKey'=ANY($3::text[]) LIMIT 1`,
+      [realmId, accountId, [...requestKeys]],
+    )
+  ).rowCount;
 }
 
 /** The receipt of a recycling that an admin later undid (for request retries). */

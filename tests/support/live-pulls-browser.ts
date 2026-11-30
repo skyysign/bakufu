@@ -196,6 +196,34 @@ export async function verifyLivePulls(
     await expect(details).toContainText('Owned by Original Strip Collector');
     await details.getByRole('button', { name: 'Close card inspection' }).click();
     await expect(details).toBeHidden();
+
+    // Collection → Series: a series both players collect names who holds the rest.
+    const shared = (
+      await db.query(
+        `SELECT c.series FROM cards a JOIN characters c ON c.realm_id=a.realm_id AND c.id=a.character_id
+        WHERE a.realm_id=$1 AND a.owner_id=$2 AND a.recycled_at IS NULL AND EXISTS(
+          SELECT 1 FROM cards b JOIN characters d ON d.realm_id=b.realm_id AND d.id=b.character_id
+          WHERE b.realm_id=a.realm_id AND b.owner_id=$3 AND b.recycled_at IS NULL AND d.series=c.series)
+        ORDER BY c.series LIMIT 1`,
+        [realm, admin, player],
+      )
+    ).rows[0].series as string;
+    await page.goto(`${origin}/collection?realm=${realm}`);
+    await page
+      .getByRole('group', { name: 'Show collection as' })
+      .getByRole('button', { name: /^Series/ })
+      .click();
+    await page.getByLabel('Search your series').fill(shared);
+    await page
+      .getByRole('button', { name: new RegExp(`^${shared}: \\d+ of \\d+ collected`) })
+      .click();
+    const theirs = page.locator('.collection-card.missing').filter({
+      hasText: 'Owned by Original Strip Collector',
+    });
+    await expect(theirs.first()).toBeVisible();
+    await expect(
+      theirs.first().getByRole('link', { name: 'Original Strip Collector', exact: true }),
+    ).toHaveAttribute('href', new RegExp(`^/profile\\?realm=${realm}&player=`));
   } finally {
     await desktop.close();
   }

@@ -165,6 +165,16 @@ describe('server-side catalog paging', () => {
         username: null,
       })),
     );
+    // Collection → Series: every character of exactly one series (not 'Original Series 70').
+    const series = await browseRealmCatalog(db, player, realm, {
+      series: 'Original Series 7',
+      limit: 60,
+    });
+    expect(series.total).toBe(20);
+    expect(series.characters).toHaveLength(20);
+    expect(series.characters.every((character) => character.series === 'Original Series 7')).toBe(
+      true,
+    );
     const mine = await browseRealmCatalog(db, admin, realm, { status: 'yours' });
     expect(mine.total).toBe(10);
     expect(mine.characters.every((character) => character.owner === undefined)).toBe(true);

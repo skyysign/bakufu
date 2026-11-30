@@ -32,7 +32,8 @@ each player changes only their own side (**Change my side**) and both confirm
 (**Confirm this offer**). The API keeps that protocol for `create` commands
 without a `request`; with `request` (the other player's side) a trade is a
 proposal (protocol 2, migration 0030). `GET /api/trade-partner` lists a trade
-partner's cards for the picker. History is under **History**.
+partner's cards for the picker, newest first like your own side. History is under
+**History**.
 
 ## Defaults and configuration
 

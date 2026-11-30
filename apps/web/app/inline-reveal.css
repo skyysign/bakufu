@@ -266,9 +266,25 @@ section.pack-reveal.opening-room-stage {
 
 /* Recycling straight from the opening results. */
 .reveal-summary .reveal-card > .recycle-button,
-.reveal-summary .reveal-card > .reveal-recycled {
+.reveal-summary .reveal-card > .reveal-recycled,
+.reveal-summary .reveal-card > .reveal-recycled-row {
   width: 100%;
   margin-top: 10px;
+}
+/* "Recycled +N" with Undo beside it. */
+.reveal-recycled-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.reveal-recycled-row .reveal-recycled {
+  flex: 1;
+  min-width: 0;
+}
+.reveal-undo {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 14px;
 }
 .reveal-summary .reveal-card > .recycle-button {
   justify-content: flex-start;

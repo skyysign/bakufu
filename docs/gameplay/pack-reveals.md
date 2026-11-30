@@ -31,6 +31,8 @@ Every card inspector (reveal, collection, glossary, market and live pulls)
 replays the end of that card's reveal: its rarity effect layer (foil sweep,
 crossing orbits, summoning circle or ascension gate) settles behind the card while
 the card makes its tier arrival. Reduced motion shows the card without effects.
+In the opening results, a card recycled by accident can be brought back with
+**Undo** for 15 minutes (see [recycling](recycling.md#undo-a-recycling)).
 Live pulls open the same details as the collection: character value, recycling
 estimate, saved popularity, collector demand and who owns the card now
 (**Owned by** and the player's name).

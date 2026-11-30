@@ -1,11 +1,14 @@
 'use client';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import type { CatalogBrowseCharacter, CatalogBrowsePage } from '@card-engine/db';
 import type { RecyclingResult } from '@card-engine/core';
 import { recycleNeedsConfirmation, tiers, type Tier } from '@card-engine/config';
 import type { ClientRealmView as RealmView } from '../lib/client-view';
 import { PageHeader } from './app-shell';
 import { InspectableCard } from './card-browser';
 import { GameIcon } from './game-art';
+import { OwnershipStatus, ownershipText } from './ownership';
 import { screenHref } from './screens';
 import { SeriesProgressList } from './series-progress';
 
@@ -26,6 +29,51 @@ export type BulkRecycling = {
   credited: number;
 };
 type Card = RealmView['cards'][number];
+
+/**
+ * Collection → Series: every character of one series from the realm's catalog
+ * (with who holds it), so the cards you are missing can be shown too. Reloads
+ * when your collection or the rules change.
+ */
+function useSeriesCharacters(realmId: string, series: string | null, refreshKey: string) {
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    characters: CatalogBrowseCharacter[];
+    failed: boolean;
+  } | null>(null);
+  const key = `${realmId}\n${series}\n${refreshKey}`;
+  useEffect(() => {
+    if (!series) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const characters: CatalogBrowseCharacter[] = [];
+        // Pages of 60 (the catalog's page limit); a series rarely needs more than one.
+        for (let offset = 0; offset < 2000; offset += 60) {
+          const parameters = new URLSearchParams({
+            realmId,
+            series,
+            offset: String(offset),
+            limit: '60',
+          });
+          const response = await fetch(`/api/catalog?${parameters}`, {
+            signal: controller.signal,
+            cache: 'no-store',
+          });
+          if (!response.ok) throw new Error();
+          const page = (await response.json()) as CatalogBrowsePage;
+          characters.push(...page.characters);
+          if (!page.characters.length || characters.length >= page.total) break;
+        }
+        if (!controller.signal.aborted) setLoaded({ key, characters, failed: false });
+      } catch {
+        if (!controller.signal.aborted) setLoaded({ key, characters: [], failed: true });
+      }
+    })();
+    return () => controller.abort();
+  }, [key, realmId, series]);
+  return loaded?.key === key ? loaded : null;
+}
 
 /**
  * Collection: cards (rarity filter, search, sort, recycling one or several)
@@ -55,6 +103,9 @@ export function CollectionScreen({
     setCollectionTier: (tier: string) => void;
     collectionSort: CollectionSort;
     changeCollectionSort: (sort: string) => void;
+    /** The series opened from Collection → Series (exact name), or null. */
+    collectionSeries: string | null;
+    setCollectionSeries: (series: string | null) => void;
   };
   selection: {
     selecting: boolean;
@@ -97,6 +148,8 @@ export function CollectionScreen({
     setCollectionTier,
     collectionSort,
     changeCollectionSort,
+    collectionSeries,
+    setCollectionSeries,
   } = filters;
   const {
     selecting,
@@ -126,6 +179,25 @@ export function CollectionScreen({
     recycle,
     recycleSelected,
   } = recycling;
+  // With a series open, its characters you don't own are shown too (greyed),
+  // filtered like your cards by rarity and search.
+  const seriesCharacters = useSeriesCharacters(
+    view.id,
+    collectionSeries,
+    `${collection.length}:${view.configRevision}`,
+  );
+  const searchText = collectionSearch.trim().toLowerCase();
+  const missing = (seriesCharacters?.characters ?? []).filter(
+    (character) =>
+      character.status !== 'yours' &&
+      (collectionTier === 'all' || character.tier === collectionTier) &&
+      `${character.name} ${character.series} ${character.categories.join(' ')}`
+        .toLowerCase()
+        .includes(searchText),
+  );
+  const openSeries = collectionSeries
+    ? view.seriesProgress.find((entry) => entry.series === collectionSeries)
+    : undefined;
   return (
     <section id="collection" className="section collection-screen">
       <PageHeader
@@ -181,7 +253,8 @@ export function CollectionScreen({
           progress={view.seriesProgress}
           seriesCount={view.seriesCount}
           onOpen={(series) => {
-            setCollectionSearch(series);
+            setCollectionSeries(series);
+            setCollectionSearch('');
             setCollectionTier('all');
             setCollectionView('cards');
           }}
@@ -190,6 +263,22 @@ export function CollectionScreen({
         <>
           {collection.length > 0 && (
             <>
+              {collectionSeries && (
+                <div className="series-focus" role="region" aria-label="Open series">
+                  <p>
+                    <strong>{collectionSeries}</strong>
+                    {openSeries &&
+                      ` · ${openSeries.owned.toLocaleString()} of ${openSeries.total.toLocaleString()} collected`}
+                  </p>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setCollectionSeries(null)}
+                  >
+                    All cards
+                  </button>
+                </div>
+              )}
               <div className="rarity-filter" role="group" aria-label="Filter by rarity">
                 <button
                   type="button"
@@ -503,8 +592,37 @@ export function CollectionScreen({
                     </article>
                   );
                 })}
+                {missing.map((character) => (
+                  <article
+                    key={`missing:${character.id}`}
+                    className={`character collection-card missing ${character.tier}`}
+                  >
+                    <InspectableCard
+                      card={{
+                        ...character,
+                        note: ownershipText(character.status, character.owner),
+                      }}
+                      value={character.valuation?.marketValue}
+                    />
+                    <OwnershipStatus
+                      realmId={view.id}
+                      status={character.status}
+                      owner={character.owner}
+                    />
+                  </article>
+                ))}
               </div>
-              {filteredCollection.length === 0 && (
+              {collectionSeries && !seriesCharacters && (
+                <p className="quiet series-loading" role="status">
+                  Loading the rest of this series…
+                </p>
+              )}
+              {seriesCharacters?.failed && (
+                <p className="error" role="alert">
+                  The rest of this series could not be loaded. Open it again to retry.
+                </p>
+              )}
+              {filteredCollection.length === 0 && missing.length === 0 && (
                 <div className="empty">
                   <h3>No matching cards.</h3>
                   <p className="quiet">Try a different name, series or rarity.</p>

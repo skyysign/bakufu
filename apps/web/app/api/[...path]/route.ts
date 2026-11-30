@@ -36,6 +36,7 @@ import {
   inviteDiscordPlayer,
   recycleCard,
   recycleCards,
+  undoRecycling,
   tradePartnerCards,
   previewCharacterRemoval,
   removeCharacters,
@@ -463,6 +464,13 @@ export async function POST(request: Request, context: Context) {
           showWishlist: input.showWishlist,
         }),
       );
+    if (path === 'recycle/undo')
+      return NextResponse.json(
+        await undoRecycling(db(), actor.id, String(input.realmId ?? ''), {
+          cardId: input.cardId,
+          requestKey: input.requestKey,
+        }),
+      );
     if (path === 'recycle/batch')
       return NextResponse.json(
         await recycleCards(db(), actor.id, String(input.realmId ?? ''), {
@@ -648,6 +656,7 @@ export async function GET(request: Request, context: Context) {
           tier: query.get('tier') ?? 'all',
           status: query.get('status') ?? 'all',
           excludeWished: query.get('excludeWished') === 'true',
+          series: query.get('series') ?? '',
           offset: Number(query.get('offset') ?? 0),
           limit: Number(query.get('limit') ?? 24),
         }),
