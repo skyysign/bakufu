@@ -1,4 +1,5 @@
 'use client';
+import { useAdminLocks } from './admin-locks';
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import type { Account } from '@card-engine/db';
@@ -195,16 +196,13 @@ export function AdminHub({
   view,
   discordEnabled,
   initialTask,
-  locked,
-  onLockChange,
 }: {
   account: Account;
   view: RealmView | null;
   discordEnabled: boolean;
   initialTask?: string;
-  locked: boolean;
-  onLockChange: (locked: boolean) => void;
 }) {
+  const { locked, onLockChange } = useAdminLocks();
   const router = useRouter();
   const canManage = view?.role === 'admin',
     canCreate = account.instanceAdmin;

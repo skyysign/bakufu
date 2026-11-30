@@ -130,6 +130,12 @@ Newest migration: `0033_level_curve.sql` (realm config v14).
   takes about 19 ms instead of 35, Live pulls 11 instead of 27, a profile 8
   instead of 24, opening 10 packs 17 instead of 33 and recycling 10 instead
   of 27 (measured locally).
+- **Lighter pages for players**: only the Administration page includes the
+  admin code (settings, characters, packs, …), so every other page downloads
+  about 215 KB of compressed JavaScript instead of 254 KB after an update.
+  The game screen is split into one file per screen (packs, collection,
+  ranks, account, sign-in) instead of one 1,560-line component; nothing looks
+  or behaves differently (all screens compared before and after).
 - **Less memory for the website container**: the image starts Next.js
   directly instead of through `pnpm start`, whose two wrapper processes used
   about 170 MB (measured locally: about 112 MB instead of about 320 MB in
