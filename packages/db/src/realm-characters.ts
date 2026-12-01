@@ -3,8 +3,11 @@ import { parseRealmConfig, type RealmConfig, type Tier } from '../../config/src/
 import { adjustedTier, GameError, mediumCategories } from '../../core/src/index';
 import {
   catalogEntrySchema,
+  mediumsOf,
+  standingCalculation,
+  standingCalculations,
+  standingScore,
   tierForPercentile,
-  standingWeights,
   tierAmongStandings,
 } from '../../importers/src/index';
 import { transaction, type Database, type Transaction } from './connection';
@@ -71,8 +74,13 @@ type CatalogContext = {
   characterCount: number;
   /** Saved source popularity, most popular first. */
   cohort: number[];
-  /** Saved standing scores (standing-v3 realms), highest first; empty otherwise. */
+  /** Saved standing scores (standing realms), highest first; empty otherwise. */
   standings: number[];
+  /**
+   * Saved medium-aware standing scores, highest first: set while an admin has
+   * applied ranking by medium to an older realm (see tier-adjustments.ts).
+   */
+  mediumStandings: number[];
 };
 
 async function catalogContext(
@@ -112,16 +120,14 @@ async function catalogContext(
       [realmId, primary?.source ?? ''],
     )
   ).rows.map((row) => Number(row.popularity));
-  const standings =
-    primary?.calculationVersion === 'source-standing-v3'
-      ? (
-          await tx.query(
-            `SELECT (provenance->>'standing')::float8 AS standing FROM characters
-            WHERE realm_id=$1 AND provenance ? 'standing' AND retired_at IS NULL ORDER BY 1 DESC`,
-            [realmId],
-          )
-        ).rows.map((row) => Number(row.standing))
-      : [];
+  const saved = async (key: 'standing' | 'mediumStanding') =>
+    (
+      await tx.query(
+        `SELECT (provenance->>$2)::float8 AS standing FROM characters
+        WHERE realm_id=$1 AND provenance ? $2 AND retired_at IS NULL ORDER BY 1 DESC`,
+        [realmId, key],
+      )
+    ).rows.map((row) => Number(row.standing));
   return {
     config,
     fiveTiers: config.tierWeights.epic > 0 || config.tierWeights.legendary > 0,
@@ -131,7 +137,10 @@ async function catalogContext(
     calculationVersion: primary?.calculationVersion ?? null,
     characterCount: totals.count,
     cohort,
-    standings,
+    standings: standingCalculations.includes(primary?.calculationVersion ?? '')
+      ? await saved('standing')
+      : [],
+    mediumStandings: await saved('mediumStanding'),
   };
 }
 
@@ -166,9 +175,12 @@ export function additionTier(
   return tierForPercentile(morePopular(cohort, popularity) / (cohort.length + 1), fiveTiers);
 }
 /**
- * Standing-v3 realms: a new character's standing (overall popularity rank,
- * rank inside its series, main cast) is placed among the realm's saved
- * standings, using the same bands as realm creation.
+ * Standing realms: a new character's standing (overall popularity rank, rank
+ * inside its medium, rank inside its series, main cast) is placed among the
+ * realm's saved standings, using the same bands as realm creation.
+ * `mediumCohorts` holds the saved popularity of each medium the character
+ * belongs to, most popular first; without it (source-standing-v3 realms, or a
+ * character with no medium) the score is the v3 one.
  */
 export function additionStanding(
   popularity: number | null,
@@ -176,17 +188,22 @@ export function additionStanding(
   cohort: number[],
   seriesCohort: number[],
   standings: number[],
+  mediumCohorts: readonly (readonly number[])[] = [],
 ): { tier: Tier; standing: number | null } {
   if (popularity === null || cohort.length === 0 || standings.length === 0)
     return { tier: 'common', standing: null };
   const global = 1 - morePopular(cohort, popularity) / (cohort.length + 1),
+    medium = mediumCohorts.length
+      ? Math.max(
+          ...mediumCohorts.map(
+            (members) => 1 - morePopular(members, popularity) / (members.length + 1),
+          ),
+        )
+      : null,
     seriesIndex = morePopular(seriesCohort, popularity),
     series = 1 - seriesIndex / (seriesCohort.length + 1),
     main = role === 'main';
-  const score =
-    standingWeights.global * global +
-    standingWeights.series * series +
-    (main ? standingWeights.main : 0);
+  const score = standingScore(global, medium, series, main);
   return {
     tier: tierAmongStandings(
       { score, floor: main || (seriesIndex === 0 && seriesCohort.length > 0) },
@@ -351,33 +368,67 @@ export async function addRealmCharacters(
       ).rows.map((row) => row.category as string),
     );
     const calculatedAt = new Date().toISOString();
-    // Standing-v3 realms also rank a new character inside its series.
-    const seriesCohorts = new Map<string, number[]>();
-    if (context.standings.length)
+    // Standing realms also rank a new character inside its series, and inside
+    // its medium where the realm ranks by medium (v4 realms, or an older realm
+    // whose admin applied ranking by medium).
+    const byMedium =
+      context.calculationVersion === standingCalculation || context.mediumStandings.length > 0;
+    const seriesCohorts = new Map<string, number[]>(),
+      mediumCohorts = new Map<string, number[]>();
+    if (context.standings.length || context.mediumStandings.length)
       for (const row of (
         await tx.query(
           `SELECT series,popularity FROM characters WHERE realm_id=$1 AND popularity IS NOT NULL
           AND retired_at IS NULL AND series=ANY($2::text[]) ORDER BY popularity DESC`,
           [realmId, [...new Set(fresh.map((character) => character.series))]],
         )
-      ).rows)
-        seriesCohorts.set(row.series, [
-          ...(seriesCohorts.get(row.series) ?? []),
-          Number(row.popularity),
-        ]);
+      ).rows) {
+        const members = seriesCohorts.get(row.series);
+        if (members) members.push(Number(row.popularity));
+        else seriesCohorts.set(row.series, [Number(row.popularity)]);
+      }
+    if (byMedium)
+      for (const row of (
+        await tx.query(
+          `SELECT medium,c.popularity FROM characters c, unnest(c.categories) AS medium
+          WHERE c.realm_id=$1 AND c.popularity IS NOT NULL AND c.retired_at IS NULL
+          AND medium=ANY($2::text[]) ORDER BY c.popularity DESC`,
+          [realmId, [...new Set(fresh.flatMap((character) => mediumsOf(character.categories)))]],
+        )
+      ).rows) {
+        const members = mediumCohorts.get(row.medium);
+        if (members) members.push(Number(row.popularity));
+        else mediumCohorts.set(row.medium, [Number(row.popularity)]);
+      }
     const rows = fresh.map((character) => {
+      const seriesCohort = seriesCohorts.get(character.series) ?? [],
+        ownMediums = [...new Set(mediumsOf(character.categories))].map(
+          (medium) => mediumCohorts.get(medium) ?? [],
+        );
       const ranked = context.standings.length
         ? additionStanding(
             character.popularity,
             character.role,
             context.cohort,
-            seriesCohorts.get(character.series) ?? [],
+            seriesCohort,
             context.standings,
+            context.calculationVersion === standingCalculation ? ownMediums : [],
           )
         : {
             tier: additionTier(character.popularity, context.cohort, context.fiveTiers),
             standing: null,
           };
+      // An older realm ranked by medium raises a newcomer the same way.
+      const medium = context.mediumStandings.length
+        ? additionStanding(
+            character.popularity,
+            character.role,
+            context.cohort,
+            seriesCohort,
+            context.mediumStandings,
+            ownMediums,
+          )
+        : null;
       // Fame floors lift well-known characters; the computed tier is kept.
       const tier = adjustedTier(
         ranked.tier,
@@ -385,6 +436,7 @@ export async function addRealmCharacters(
         character.popularity,
         character.sourceKey,
         context.config,
+        medium?.standing == null ? null : medium.tier,
       );
       return {
         id: character.id,
@@ -407,6 +459,9 @@ export async function addRealmCharacters(
           addedAt: calculatedAt,
           cohortSize: context.cohort.length,
           ...(ranked.standing === null ? {} : { standing: ranked.standing }),
+          ...(medium?.standing == null
+            ? {}
+            : { mediumTier: medium.tier, mediumStanding: medium.standing }),
           ...(character.role ? { role: character.role } : {}),
           ...(tier === ranked.tier ? {} : { tierBeforeAdjustment: ranked.tier }),
         },

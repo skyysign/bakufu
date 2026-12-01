@@ -34,4 +34,5 @@ export const migrationNames = [
   '0031_recycle_safeguard.sql',
   '0032_profile_pages.sql',
   '0033_level_curve.sql',
+  '0034_medium_ranking.sql',
 ] as const;

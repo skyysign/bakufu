@@ -28,15 +28,23 @@ export function fameFloorTier(
     const threshold = config.fameFloors[tier];
     if (threshold !== null && popularity >= threshold) floor = tier;
   }
-  if (!floor) return null;
+  return floor ? drawableAtMost(floor, config) : null;
+}
+
+/** The tier itself, or the highest tier below it that packs can draw. */
+export function drawableAtMost(tier: Tier, config: RealmConfig): Tier {
   const drawable = drawableTiers(config);
-  while (floor !== 'common' && !drawable.includes(floor)) floor = tiers[tierRank(floor) - 1];
-  return floor;
+  let result = tier;
+  while (result !== 'common' && !drawable.includes(result)) result = tiers[tierRank(result) - 1];
+  return result;
 }
 
 /**
  * The tier a character should have: an admin override wins; otherwise its
- * computed tier (from the roster standing at import) raised to its fame floor.
+ * computed tier (from the roster standing at import) raised to the tier its
+ * rank within its medium earned it (`mediumTier`, when an admin applied
+ * ranking by medium to an older realm) and to its fame floor. Raises never go
+ * into a tier no pack can draw.
  */
 export function adjustedTier(
   computed: Tier,
@@ -44,8 +52,10 @@ export function adjustedTier(
   popularity: number | null,
   sourceKey: string,
   config: RealmConfig,
+  mediumTier: Tier | null = null,
 ): Tier {
   if (override) return override;
+  const raised = mediumTier ? higherTier(computed, drawableAtMost(mediumTier, config)) : computed;
   const floor = fameFloorTier(popularity, sourceKey, config);
-  return floor ? higherTier(computed, floor) : computed;
+  return floor ? higherTier(raised, floor) : raised;
 }

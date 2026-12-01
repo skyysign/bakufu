@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import type { TierAdjustmentView, TierFloorPreview } from '@card-engine/db';
+import type { MediumRankingPreview, TierAdjustmentView, TierFloorPreview } from '@card-engine/db';
 import { tiers, type FameFloors, type Tier } from '@card-engine/config';
 import { post } from './api-client';
 
@@ -24,10 +24,108 @@ function TierChip({ tier }: { tier: Tier }) {
   );
 }
 
+type Review = Pick<
+  TierFloorPreview,
+  'before' | 'after' | 'changes' | 'changedCharacters' | 'raised' | 'lowered' | 'ownedChanged'
+>;
+/** How many characters a reviewed change moves, and what that means for cards. */
+function changeSummary(review: Review) {
+  return `${review.changedCharacters.toLocaleString()} characters change tier (${review.raised.toLocaleString()} up, ${review.lowered.toLocaleString()} down).${
+    review.ownedChanged > 0
+      ? ` ${review.ownedChanged.toLocaleString()} of them are in players' collections, so those cards' gem values change too.`
+      : ''
+  } Cards already pulled keep the tier on their pull receipt; odds and values follow the new tier.`;
+}
+
+/** The review of fame floors or ranking by medium: counts per rarity and each change. */
+function ReviewPanel({
+  review,
+  summary,
+  applyLabel,
+  canApply,
+  busy,
+  disabled,
+  onApply,
+  onCancel,
+}: {
+  review: Review;
+  summary: string;
+  applyLabel: string;
+  canApply: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onApply: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <section className="artwork-backfill rarity-preview" aria-labelledby="rarity-preview-title">
+      <h3 id="rarity-preview-title">Review</h3>
+      <p className="field-help">{summary}</p>
+      <table className="rarity-table">
+        <caption>Characters per rarity</caption>
+        <thead>
+          <tr>
+            <th scope="col">Rarity</th>
+            <th scope="col">Now</th>
+            <th scope="col">After</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tiers.map((tier) => (
+            <tr key={tier}>
+              <th scope="row">{tierLabel(tier)}</th>
+              <td>{review.before[tier].toLocaleString()}</td>
+              <td>{review.after[tier].toLocaleString()}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {review.changes.length > 0 && (
+        <ul className="sound-rows rarity-changes" aria-label="Tier changes">
+          {review.changes.map((change) => (
+            <li key={change.characterId} className="sound-row rarity-row">
+              <span className="rarity-move">
+                <TierChip tier={change.before} />
+                <span aria-label="becomes">→</span>
+                <TierChip tier={change.after} />
+              </span>
+              <span className="sound-status">
+                <strong>{change.name}</strong>
+                <small>
+                  {change.series}
+                  {change.popularity !== null &&
+                    ` · ${change.popularity.toLocaleString()} favourites`}
+                  {change.owned && ' · owned by a player'}
+                </small>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {review.changedCharacters > review.changes.length && (
+        <p className="field-help">
+          And {(review.changedCharacters - review.changes.length).toLocaleString()} more less
+          favourited characters.
+        </p>
+      )}
+      <div className="collection-admin-buttons">
+        <button type="button" disabled={disabled || busy || !canApply} onClick={onApply}>
+          {busy ? 'Applying…' : applyLabel}
+        </button>
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /**
  * Administration → Rarity. Fame floors lift well-known provider characters to
- * at least rare/epic/legendary by favourites; a manual tier fixes a single
- * character. Floors are reviewed (every tier change listed) before they apply.
+ * at least rare/epic/legendary by favourites; ranking by medium lifts an older
+ * realm's characters to the tier their rank within their medium earns them; a
+ * manual tier fixes a single character. Floors and ranking by medium are
+ * reviewed (every tier change listed) before they apply.
  */
 export function RarityAdmin({
   realmId,
@@ -41,6 +139,7 @@ export function RarityAdmin({
   const [view, setView] = useState<TierAdjustmentView | null>(null),
     [inputs, setInputs] = useState<FloorInputs>({ rare: '', epic: '', legendary: '' }),
     [preview, setPreview] = useState<TierFloorPreview | null>(null),
+    [mediumPreview, setMediumPreview] = useState<MediumRankingPreview | null>(null),
     [applyKey, setApplyKey] = useState(''),
     [query, setQuery] = useState(''),
     [found, setFound] = useState<Found[]>([]),
@@ -50,7 +149,9 @@ export function RarityAdmin({
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(''),
     [error, setError] = useState('');
-  useEffect(() => onLockChange(busy || !!preview), [busy, preview, onLockChange]);
+  // While a review is open, nothing else changes (its preview would go stale).
+  const reviewing = !!preview || !!mediumPreview;
+  useEffect(() => onLockChange(busy || reviewing), [busy, reviewing, onLockChange]);
   useEffect(() => () => onLockChange(false), [onLockChange]);
 
   const load = useCallback(async () => {
@@ -147,6 +248,47 @@ export function RarityAdmin({
       setBusy(false);
     }
   }
+  async function reviewMedium(enabled: boolean) {
+    setError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const result = (await post('tier-adjustments/medium/preview', {
+        realmId,
+        enabled,
+      })) as MediumRankingPreview;
+      setMediumPreview(result);
+      setApplyKey(crypto.randomUUID());
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function applyMedium() {
+    if (!mediumPreview) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await post('tier-adjustments/medium/apply', {
+        realmId,
+        enabled: mediumPreview.enabled,
+        previewHash: mediumPreview.previewHash,
+        requestKey: applyKey,
+      });
+      setMediumPreview(null);
+      setMessage(
+        mediumPreview.enabled
+          ? `Ranking by medium applied: ${result.changedCharacters.toLocaleString()} characters moved up.`
+          : `Ranking by medium turned off: ${result.changedCharacters.toLocaleString()} characters changed tier.`,
+      );
+      await load();
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function saveOverride(characterId: string, name: string, tier: Tier | null) {
     setBusy(true);
     setError('');
@@ -176,6 +318,7 @@ export function RarityAdmin({
   }
   const locked = disabled || busy;
   const recommended = view?.recommended;
+  const medium = view?.medium;
 
   return (
     <section className="panel rarity-admin" aria-labelledby="rarity-admin-title">
@@ -184,7 +327,8 @@ export function RarityAdmin({
         Tiers come from each character&apos;s standing in this realm&apos;s own roster, so in a
         realm of hit series a famous character can still land low. Fame floors make well-known
         characters at least rare, epic or legendary based on their MyAnimeList or AniList
-        favourites. You can also set a single character&apos;s tier by hand.
+        favourites, and ranking by medium lifts the favourites of mediums with fewer fans there,
+        such as manhwa and light novels. You can also set a single character&apos;s tier by hand.
       </p>
       {message && (
         <p className="success-note" role="status">
@@ -229,7 +373,7 @@ export function RarityAdmin({
                     inputMode="numeric"
                     value={inputs[tier]}
                     placeholder="Off"
-                    disabled={locked || !!preview}
+                    disabled={locked || reviewing}
                     aria-describedby="rarity-floor-unit"
                     onChange={(event) => setInputs({ ...inputs, [tier]: event.target.value })}
                   />
@@ -246,14 +390,14 @@ export function RarityAdmin({
                   )} (calibrated on MyAnimeList; AniList counts run a bit lower for older series).`}
             </p>
             <div className="collection-admin-buttons">
-              <button type="submit" disabled={locked || !!preview}>
-                {busy && !preview ? 'Reviewing…' : 'Review changes'}
+              <button type="submit" disabled={locked || reviewing}>
+                {busy && !reviewing ? 'Reviewing…' : 'Review changes'}
               </button>
               {recommended && (
                 <button
                   type="button"
                   className="secondary"
-                  disabled={locked || !!preview}
+                  disabled={locked || reviewing}
                   onClick={() => setInputs(inputsFor(recommended))}
                 >
                   Use recommended
@@ -262,7 +406,7 @@ export function RarityAdmin({
               <button
                 type="button"
                 className="secondary"
-                disabled={locked || !!preview}
+                disabled={locked || reviewing}
                 onClick={() => setInputs({ rare: '', epic: '', legendary: '' })}
               >
                 Turn all off
@@ -271,93 +415,106 @@ export function RarityAdmin({
           </form>
 
           {preview && (
-            <section
-              className="artwork-backfill rarity-preview"
-              aria-labelledby="rarity-preview-title"
-            >
-              <h3 id="rarity-preview-title">Review</h3>
-              {preview.changedCharacters === 0 ? (
-                <p className="field-help">
-                  {preview.floorsChanged
+            <ReviewPanel
+              review={preview}
+              summary={
+                preview.changedCharacters > 0
+                  ? changeSummary(preview)
+                  : preview.floorsChanged
                     ? 'No tier changes. Saving keeps these floors for characters added later.'
-                    : 'Nothing changes: these floors are already saved.'}
+                    : 'Nothing changes: these floors are already saved.'
+              }
+              applyLabel="Apply floors"
+              canApply={preview.changedCharacters > 0 || preview.floorsChanged}
+              busy={busy}
+              disabled={disabled}
+              onApply={() => void applyPreview()}
+              onCancel={() => setPreview(null)}
+            />
+          )}
+
+          {medium && (
+            <section
+              className="artwork-backfill rarity-medium"
+              aria-labelledby="rarity-medium-title"
+            >
+              <h3 id="rarity-medium-title">Rank by medium</h3>
+              {medium.state === 'built-in' ? (
+                <p className="field-help">
+                  This realm was created with ranking by medium: each character&apos;s rarity
+                  already counts how it ranks within its medium (Anime, Manga, Manhwa, …).
                 </p>
               ) : (
-                <p className="field-help">
-                  {preview.changedCharacters.toLocaleString()} characters change tier (
-                  {preview.raised.toLocaleString()} up, {preview.lowered.toLocaleString()} down).
-                  {preview.ownedChanged > 0 &&
-                    ` ${preview.ownedChanged.toLocaleString()} of them are in players' collections, so those cards' gem values change too.`}{' '}
-                  Cards already pulled keep the tier on their pull receipt; odds and values follow
-                  the new tier.
-                </p>
+                <>
+                  <p className="field-help">
+                    Characters of mediums with fewer fans on MyAnimeList or AniList, such as manhwa
+                    and light novels, often land low because they rank against the whole roster.
+                    Ranking by medium also counts how each character ranks within its own medium
+                    (Anime, Manga, Manhwa, …), the way new realms are ranked. It only ever raises
+                    tiers, and you review every change first.
+                    {medium.state === 'on' &&
+                      ` It is on: ${medium.raised.toLocaleString()} characters are raised by it.`}
+                  </p>
+                  {medium.popularityOnly && (
+                    <p className="field-help">
+                      This realm&apos;s tiers came from favourites alone. Applying also counts each
+                      character&apos;s place within its series and the main cast, like new realms,
+                      so characters of every medium can move up.
+                    </p>
+                  )}
+                  {medium.untagged > 0 && (
+                    <p className="field-help">
+                      {medium.untagged.toLocaleString()} of{' '}
+                      {medium.rankedCharacters.toLocaleString()} characters have no medium yet and
+                      are ranked without it. A server admin can tag their series under Characters;
+                      then review again.
+                    </p>
+                  )}
+                  <div className="collection-admin-buttons">
+                    <button
+                      type="button"
+                      disabled={locked || reviewing}
+                      onClick={() => void reviewMedium(true)}
+                    >
+                      {medium.state === 'on' ? 'Review again' : 'Review ranking by medium'}
+                    </button>
+                    {medium.state === 'on' && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={locked || reviewing}
+                        onClick={() => void reviewMedium(false)}
+                      >
+                        Turn off ranking by medium
+                      </button>
+                    )}
+                  </div>
+                </>
               )}
-              <table className="rarity-table">
-                <caption>Characters per rarity</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Rarity</th>
-                    <th scope="col">Now</th>
-                    <th scope="col">After</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tiers.map((tier) => (
-                    <tr key={tier}>
-                      <th scope="row">{tierLabel(tier)}</th>
-                      <td>{preview.before[tier].toLocaleString()}</td>
-                      <td>{preview.after[tier].toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {preview.changes.length > 0 && (
-                <ul className="sound-rows rarity-changes" aria-label="Tier changes">
-                  {preview.changes.map((change) => (
-                    <li key={change.characterId} className="sound-row rarity-row">
-                      <span className="rarity-move">
-                        <TierChip tier={change.before} />
-                        <span aria-label="becomes">→</span>
-                        <TierChip tier={change.after} />
-                      </span>
-                      <span className="sound-status">
-                        <strong>{change.name}</strong>
-                        <small>
-                          {change.series}
-                          {change.popularity !== null &&
-                            ` · ${change.popularity.toLocaleString()} favourites`}
-                          {change.owned && ' · owned by a player'}
-                        </small>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {preview.changedCharacters > preview.changes.length && (
-                <p className="field-help">
-                  And {(preview.changedCharacters - preview.changes.length).toLocaleString()} more
-                  less favourited characters.
-                </p>
-              )}
-              <div className="collection-admin-buttons">
-                <button
-                  type="button"
-                  disabled={
-                    disabled || busy || (preview.changedCharacters === 0 && !preview.floorsChanged)
+              {mediumPreview && (
+                <ReviewPanel
+                  review={mediumPreview}
+                  summary={
+                    mediumPreview.changedCharacters > 0
+                      ? changeSummary(mediumPreview)
+                      : mediumPreview.rankingUpdates > 0
+                        ? mediumPreview.enabled
+                          ? 'No tier changes. Applying saves each character’s rank within its medium, so characters added later are ranked the same way.'
+                          : 'No tier changes. Turning it off removes the saved ranks.'
+                        : mediumPreview.enabled
+                          ? 'Nothing changes: ranking by medium is up to date.'
+                          : 'Nothing changes: ranking by medium is already off.'
                   }
-                  onClick={() => void applyPreview()}
-                >
-                  {busy ? 'Applying…' : 'Apply floors'}
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={busy}
-                  onClick={() => setPreview(null)}
-                >
-                  Cancel
-                </button>
-              </div>
+                  applyLabel={
+                    mediumPreview.enabled ? 'Apply ranking by medium' : 'Confirm turning it off'
+                  }
+                  canApply={mediumPreview.changedCharacters > 0 || mediumPreview.rankingUpdates > 0}
+                  busy={busy}
+                  disabled={disabled}
+                  onApply={() => void applyMedium()}
+                  onCancel={() => setMediumPreview(null)}
+                />
+              )}
             </section>
           )}
 
@@ -430,7 +587,7 @@ export function RarityAdmin({
                     disabled={locked}
                     onChange={(event) => setManualTier(event.target.value)}
                   >
-                    <option value="auto">Automatic (standing and fame floors)</option>
+                    <option value="auto">Automatic (standing, medium and fame floors)</option>
                     {view.drawableTiers.map((tier) => (
                       <option key={tier} value={tier}>
                         {tierLabel(tier)}
@@ -496,9 +653,13 @@ export function RarityAdmin({
                       <strong>
                         {entry.kind === 'floors'
                           ? 'Fame floors applied'
-                          : `${entry.characterName ?? 'A character'}: ${
-                              entry.override ? `set to ${tierLabel(entry.override)}` : 'automatic'
-                            }`}
+                          : entry.kind === 'medium'
+                            ? entry.enabled
+                              ? 'Ranking by medium applied'
+                              : 'Ranking by medium turned off'
+                            : `${entry.characterName ?? 'A character'}: ${
+                                entry.override ? `set to ${tierLabel(entry.override)}` : 'automatic'
+                              }`}
                       </strong>
                       <small>
                         {date(entry.createdAt)} · {entry.changedCharacters.toLocaleString()} tier

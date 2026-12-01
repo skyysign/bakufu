@@ -7,10 +7,21 @@ know which backups it can restore.
 
 ## Unreleased
 
-Newest migration: `0033_level_curve.sql` (realm config v14).
+Newest migration: `0034_medium_ranking.sql` (realm config v14).
 
 ### Added
 
+- **Rarity counts the medium**: new realms rank each character 30% by overall
+  favourites, 30% by its rank within its medium (Anime, Manga, Manhwa, Light
+  Novel, …), 40% within its series, plus the main-cast bonus. The favourites of
+  manhwa and light novels, which have far fewer fans on MyAnimeList and AniList
+  than hit anime, can now reach epic and legendary. Characters without a medium
+  rank exactly as before.
+- **Rank by medium for existing realms**: Administration → Rarity → **Rank by
+  medium** reviews and applies the same ranking to a realm created earlier. It
+  only raises tiers (no card loses value), lists every change first, ranks
+  characters added later the same way, and can be turned off again. Each change
+  is journaled and checked on restore (migration 0034).
 - **Undo a recycling**: in the opening results, every recycled card has an
   **Undo** button for 15 minutes. The card comes back and you pay back exactly
   the gems recycling gave you. It doesn't work if someone has pulled the

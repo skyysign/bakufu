@@ -3,10 +3,12 @@ import { defaultConfig, tiers, type Tier } from '../../packages/config/src/index
 import {
   characterStandings,
   parseCatalog,
+  standingScore,
   tierForStanding,
 } from '../../packages/importers/src/json';
 import { availableOdds, drawPack, type Character } from '../../packages/core/src/index';
 import { additionStanding } from '../../packages/db/src/realm-characters';
+import { mediumRoster } from '../support/older-realm';
 
 /** Original fixture roster: one hit series and many smaller ones. */
 function roster() {
@@ -67,7 +69,7 @@ describe('standing-based rarity (five tiers)', () => {
     expect(counts.epic).toBe(50);
     expect(counts.rare).toBe(180);
     expect(counts.uncommon).toBeGreaterThanOrEqual(560);
-    expect(parsed.calculationVersion).toBe('source-standing-v3');
+    expect(parsed.calculationVersion).toBe('source-standing-v4');
   });
 
   it('lifts a smaller series’ leads above a hit’s deep supporting cast', () => {
@@ -106,6 +108,91 @@ describe('standing-based rarity (five tiers)', () => {
       tier: 'common',
       standing: null,
     });
+  });
+});
+
+describe('ranking by medium (source-standing-v4)', () => {
+  const tagged = mediumRoster(940000000, 'medium-unit');
+  const untagged = {
+    ...tagged,
+    characters: tagged.characters.map((c) => ({ ...c, categories: ['Action'] })),
+  };
+  const withMedium = parseCatalog(tagged, true),
+    without = parseCatalog(untagged, true);
+  const order: Tier[] = [...tiers];
+  const inMedium = (medium: string) =>
+    tagged.characters.flatMap((c, index) => (c.categories.includes(medium) ? [index] : []));
+  /** Characters of a medium at the given tier or above. */
+  const atLeast = (parsed: typeof withMedium, medium: string, tier: Tier) =>
+    inMedium(medium).filter(
+      (index) => order.indexOf(parsed.characters[index].tier) >= order.indexOf(tier),
+    ).length;
+
+  it('scores a character without a medium exactly like source-standing-v3', () => {
+    for (const [global, series, main] of [
+      [0.123456789, 0.987654321, true],
+      [1, 1, false],
+      [0.5, 0.04, true],
+      [0.999, 1 / 3, false],
+    ] as const)
+      expect(standingScore(global, null, series, main)).toBe(
+        0.6 * global + 0.4 * series + (main ? 0.1 : 0),
+      );
+  });
+
+  it('lifts the favourites of mediums with fewer fans into the top tiers', () => {
+    // Manhwa (a tenth of the anime favourites) gains an epic; light novels
+    // (a fiftieth) gain rares.
+    expect(atLeast(withMedium, 'Manhwa', 'epic')).toBeGreaterThan(
+      atLeast(without, 'Manhwa', 'epic'),
+    );
+    expect(atLeast(withMedium, 'Light Novel', 'rare')).toBeGreaterThan(
+      atLeast(without, 'Light Novel', 'rare'),
+    );
+    // The bands keep their size and the most favourited character stays on top.
+    for (const tier of ['legendary', 'epic'] as const)
+      expect(withMedium.characters.filter((c) => c.tier === tier).length).toBe(
+        without.characters.filter((c) => c.tier === tier).length,
+      );
+    expect(withMedium.characters[0].tier).toBe('legendary');
+    // The overall share still counts: the light novel favourite is not legendary.
+    expect(withMedium.characters[inMedium('Light Novel')[0]].tier).not.toBe('legendary');
+  });
+
+  it('counts the best of several mediums', () => {
+    const character = (id: number, popularity: number, categories: string[]) => ({
+      id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+      series: `Series ${id}`,
+      popularity,
+      categories,
+    });
+    const standings = characterStandings([
+      character(1, 1_000, ['Anime']),
+      character(2, 900, ['Anime']),
+      character(3, 100, ['Manhwa']),
+      // A manhwa with an anime: last of three in anime, second of two in manhwa.
+      character(4, 50, ['Anime', 'Manhwa']),
+    ]);
+    expect(standings.get(character(4, 0, []).id)!.score).toBe(standingScore(0.25, 0.5, 1, false));
+    // Each medium's favourite gets the full medium share.
+    expect(standings.get(character(3, 0, []).id)!.score).toBe(standingScore(0.5, 1, 1, false));
+  });
+
+  it('places a later addition by its medium too', () => {
+    const scores = [...characterStandings(tagged.characters).values()]
+      .map((s) => s.score)
+      .sort((a, b) => b - a);
+    const sorted = (list: typeof tagged.characters) =>
+      list.map((c) => c.popularity).sort((a, b) => b - a);
+    const cohort = sorted(tagged.characters),
+      manhwa = sorted(inMedium('Manhwa').map((index) => tagged.characters[index]));
+    // The lead of a new manhwa with 1,500 favourites: uncommon by its overall
+    // rank alone, rare with its rank among the manhwa.
+    const plain = additionStanding(1_500, 'main', cohort, [], scores),
+      ranked = additionStanding(1_500, 'main', cohort, [], scores, [manhwa]);
+    expect(ranked.standing!).toBeGreaterThan(plain.standing!);
+    expect(plain.tier).toBe('uncommon');
+    expect(ranked.tier).toBe('rare');
   });
 });
 

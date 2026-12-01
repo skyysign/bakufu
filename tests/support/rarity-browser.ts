@@ -6,6 +6,7 @@ import {
 } from '../../packages/config/src/index';
 import { createRealm, previewRealmCatalog, type Database } from '../../packages/db/src/index';
 import { providerCharacterId } from '../../packages/importers/src/providers';
+import { makeOlderRealm, mediumRoster } from './older-realm';
 
 // Original fictional provider-shaped roster (no real names or provider data).
 const roster = {
@@ -26,7 +27,9 @@ const roster = {
 /**
  * Administration → Rarity in a real browser: an admin of a realm created
  * before fame floors reviews the recommended floors, applies them, sets one
- * character's tier by hand and returns it to automatic. Desktop and mobile.
+ * character's tier by hand and returns it to automatic. In a realm created
+ * before ranking by medium, the admin reviews it, applies it and turns it off
+ * again. Desktop and mobile.
  */
 export async function verifyRarityAdmin(
   browser: Browser,
@@ -111,6 +114,75 @@ export async function verifyRarityAdmin(
         ])
       ).rows[0].count,
     ).toBe(3);
+    // A realm created now already ranks by medium.
+    await expect(page.getByRole('region', { name: 'Rank by medium', exact: true })).toContainText(
+      'This realm was created with ranking by medium',
+    );
+
+    // A realm created before ranking by medium: review, apply, turn off.
+    await page.setViewportSize({ width: 1280, height: 960 });
+    const olderCatalog = {
+      data: mediumRoster(931000000, 'original-medium-browser'),
+      rightsConfirmed: true,
+    };
+    const olderConfig = { ...defaultConfig, fameFloors: disabledFameFloors };
+    const older = await createRealm(
+      db,
+      admin,
+      'Medium browser fixture',
+      olderConfig,
+      olderCatalog,
+      (await previewRealmCatalog(db, admin, olderConfig, olderCatalog)).fingerprint,
+    );
+    await makeOlderRealm(db, older);
+    await page.goto(`${origin}/admin?task=rarity&realm=${older}`);
+    const medium = page.getByRole('region', { name: 'Rank by medium', exact: true });
+    await medium.getByRole('button', { name: 'Review ranking by medium', exact: true }).click();
+    const mediumReview = medium.getByRole('region', { name: 'Review', exact: true });
+    await expect(mediumReview).toContainText(/\d+ characters change tier \(\d+ up, 0 down\)/);
+    await expect(
+      mediumReview.getByRole('list', { name: 'Tier changes' }).getByRole('listitem').first(),
+    ).toContainText('Original Manhwa Wayfarer');
+    // Other rarity changes wait until the review is applied or cancelled.
+    await expect(
+      page
+        .getByRole('region', { name: 'Rarity', exact: true })
+        .getByRole('button', { name: 'Review changes', exact: true }),
+    ).toBeDisabled();
+    await page.screenshot({ path: '.test-data/rarity-medium-review.png', fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await page.setViewportSize({ width: 1280, height: 960 });
+    await mediumReview
+      .getByRole('button', { name: 'Apply ranking by medium', exact: true })
+      .click();
+    await expect(
+      page.getByRole('status').filter({
+        hasText: /^Ranking by medium applied: \d+ characters moved up\.$/,
+      }),
+    ).toBeVisible();
+    await expect(medium).toContainText(/It is on: \d+ characters are raised by it\./);
+    await expect(page.getByText('Ranking by medium applied', { exact: true })).toBeVisible();
+    await medium.getByRole('button', { name: 'Turn off ranking by medium', exact: true }).click();
+    await mediumReview.getByRole('button', { name: 'Confirm turning it off', exact: true }).click();
+    await expect(
+      page.getByRole('status').filter({
+        hasText: /^Ranking by medium turned off: \d+ characters changed tier\.$/,
+      }),
+    ).toBeVisible();
+    await expect(
+      medium.getByRole('button', { name: 'Review ranking by medium', exact: true }),
+    ).toBeEnabled();
+    expect(
+      (
+        await db.query(
+          "SELECT array_agg((result->>'enabled')::boolean ORDER BY created_at) AS states FROM tier_adjustments WHERE realm_id=$1 AND kind='medium'",
+          [older],
+        )
+      ).rows[0].states,
+    ).toEqual([true, false]);
   } finally {
     await context.close();
   }

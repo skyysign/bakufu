@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Character } from '../../core/src/index';
+import { isMediumCategory } from '../../core/src/pack-themes';
 import { providerArtworkSchema } from './artwork';
 
 export const catalogEntrySchema = z.strictObject({
@@ -76,14 +77,47 @@ export function tierForStanding(percentile: number): Character['tier'] {
           ? 'uncommon'
           : 'common';
 }
-/** Weights of the standing score: overall popularity and place within its own series. */
-export const standingWeights = { global: 0.6, series: 0.4, main: 0.1 } as const;
-export type Standing = { score: number; floor: boolean };
 /**
- * A character's standing blends its overall popularity rank (0–1) with its
- * rank inside its own series (0–1), plus a bonus for the main cast. A niche
- * series' leads can then outrank the tenth supporting character of a hit, and
- * main characters and each series' favourite are never common.
+ * Weights of the standing score (source-standing-v4): overall popularity in
+ * the roster, place within the character's medium (Anime, Manga, Manhwa, …),
+ * place within its own series, and a bonus for the main cast.
+ */
+export const standingWeights = { global: 0.3, medium: 0.3, series: 0.4, main: 0.1 } as const;
+export type Standing = { score: number; floor: boolean };
+/** The calculation new five-tier rosters are ranked with. */
+export const standingCalculation = 'source-standing-v4';
+/** Earlier standing calculations whose saved scores later additions still rank against. */
+export const standingCalculations: readonly string[] = ['source-standing-v3', standingCalculation];
+/** Medium categories (Anime, Manga, Manhwa, …) among a character's categories. */
+export const mediumsOf = (categories: readonly string[] | undefined) =>
+  (categories ?? []).filter(isMediumCategory);
+/**
+ * One standing score from its parts (each 0–1). A character without a medium
+ * (`medium` null) counts its overall rank for that share too, which is exactly
+ * the earlier source-standing-v3 score (60% overall, 40% series).
+ */
+export function standingScore(
+  global: number,
+  medium: number | null,
+  series: number,
+  main: boolean,
+): number {
+  return (
+    (medium === null
+      ? (standingWeights.global + standingWeights.medium) * global
+      : standingWeights.global * global + standingWeights.medium * medium) +
+    standingWeights.series * series +
+    (main ? standingWeights.main : 0)
+  );
+}
+/**
+ * A character's standing blends its overall popularity rank (0–1), its rank
+ * inside its own medium (0–1; the best one when it has several, e.g. a manhwa
+ * with an anime), its rank inside its own series (0–1), plus a bonus for the
+ * main cast. A niche series' leads can then outrank the tenth supporting
+ * character of a hit, the favourites of a medium with fewer fans on the source
+ * site (manhwa, light novels) can still reach the top tiers, and main
+ * characters and each series' favourite are never common.
  */
 export function characterStandings(
   characters: readonly {
@@ -91,20 +125,32 @@ export function characterStandings(
     series: string;
     popularity: number | null;
     role?: string;
+    categories?: readonly string[];
   }[],
 ): Map<string, Standing> {
   const ranked = characters
     .filter((c) => c.popularity !== null)
     .sort((a, b) => b.popularity! - a.popularity! || a.id.localeCompare(b.id));
-  const bySeries = new Map<string, string[]>();
+  const bySeries = new Map<string, string[]>(),
+    byMedium = new Map<string, string[]>();
   for (const c of ranked) {
     const ids = bySeries.get(c.series);
     if (ids) ids.push(c.id);
     else bySeries.set(c.series, [c.id]);
+    for (const medium of new Set(mediumsOf(c.categories))) {
+      const members = byMedium.get(medium);
+      if (members) members.push(c.id);
+      else byMedium.set(medium, [c.id]);
+    }
   }
   const seriesRank = new Map<string, { index: number; size: number }>();
   for (const ids of bySeries.values())
     ids.forEach((id, index) => seriesRank.set(id, { index, size: ids.length }));
+  const mediumRank = new Map<string, number>();
+  for (const ids of byMedium.values())
+    ids.forEach((id, index) =>
+      mediumRank.set(id, Math.max(mediumRank.get(id) ?? 0, 1 - index / ids.length)),
+    );
   const result = new Map<string, Standing>();
   ranked.forEach((c, index) => {
     const global = 1 - index / ranked.length,
@@ -112,10 +158,7 @@ export function characterStandings(
       series = 1 - place.index / place.size,
       main = c.role === 'main';
     result.set(c.id, {
-      score:
-        standingWeights.global * global +
-        standingWeights.series * series +
-        (main ? standingWeights.main : 0),
+      score: standingScore(global, mediumRank.get(c.id) ?? null, series, main),
       floor: main || (place.index === 0 && place.size > 1),
     });
   });
@@ -142,8 +185,8 @@ export function parseCatalog(input: unknown, fiveTiers = false) {
     .filter((c) => c.popularity !== null)
     .sort((a, b) => b.popularity! - a.popularity! || a.id.localeCompare(b.id));
   const ranks = new Map(ranked.map((c, index) => [c.id, index]));
-  // Five-tier realms rank by standing (popularity within the whole roster and
-  // within each series, plus main cast); three-tier realms keep popularity only.
+  // Five-tier realms rank by standing (popularity within the whole roster, its
+  // medium and its series, plus main cast); three-tier realms keep popularity only.
   const standings = fiveTiers ? characterStandings(catalog.characters) : null;
   const sortedScores = standings
     ? [...standings.values()].map((standing) => standing.score).sort((a, b) => b - a)
@@ -172,8 +215,6 @@ export function parseCatalog(input: unknown, fiveTiers = false) {
     characters,
     /** Standing scores (five tiers), saved so later additions rank consistently. */
     standings,
-    calculationVersion: fiveTiers
-      ? ('source-standing-v3' as const)
-      : ('source-percentile-v1' as const),
+    calculationVersion: fiveTiers ? standingCalculation : ('source-percentile-v1' as const),
   };
 }

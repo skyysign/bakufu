@@ -271,9 +271,12 @@ installs the selection:
 - Each new character joins **All Characters** and every pack of its categories
   immediately. Categories the realm did not have before are reported so you can
   add a pack for them under **Packs**.
-- Rarity uses the same source-percentile rules as realm creation, ranked against
-  the popularity already saved for the realm (a character more popular than the
-  whole roster becomes legendary). Without popularity evidence it is common.
+- Rarity uses the same rules as realm creation, ranked against the popularity
+  and standings already saved for the realm (a character more popular than the
+  whole roster becomes legendary). In realms that rank by medium (created with
+  `source-standing-v4`, or with ranking by medium turned on under **Rarity**) a
+  newcomer's rank within its medium counts too. Without popularity evidence it
+  is common.
 - Stable IDs and source keys make a retry report the characters as already
   present instead of duplicating them; an ID that belongs to a different source
   key is rejected.

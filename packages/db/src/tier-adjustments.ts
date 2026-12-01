@@ -12,22 +12,33 @@ import {
 } from '../../config/src/index';
 import {
   adjustedTier,
+  drawableAtMost,
   drawableTiers,
   fameFloorSources,
+  fameFloorTier,
   GameError,
+  higherTier,
   tierRank,
 } from '../../core/src/index';
+import {
+  characterStandings,
+  mediumsOf,
+  standingCalculation,
+  tierAmongStandings,
+} from '../../importers/src/index';
 import { requireRealmAdmin } from './game';
 import { transaction, type Database, type Transaction } from './connection';
 
 /*
  * Rarity adjustments. A character's computed tier comes from its roster
  * standing at import. Fame floors raise provider characters with enough
- * favourites; an admin override fixes one character's tier outright. When the
- * live tier differs from the computed one, provenance keeps the computed tier
- * as `tierBeforeAdjustment`, so floors can later be lowered or removed again.
- * Opening receipts keep the tier a card was pulled at; values, odds and future
- * pulls follow the current tier.
+ * favourites; ranking by medium raises characters of an older realm to the
+ * tier the current standing rules (which count each character's rank within
+ * its medium) give them; an admin override fixes one character's tier
+ * outright. When the live tier differs from the computed one, provenance keeps
+ * the computed tier as `tierBeforeAdjustment`, so floors and ranking by medium
+ * can later be lowered or removed again. Opening receipts keep the tier a card
+ * was pulled at; values, odds and future pulls follow the current tier.
  */
 
 const tierSchema = z.enum(tiers);
@@ -51,6 +62,22 @@ export type TierCharacter = {
   override: Tier | null;
   owned: boolean;
 };
+export type MediumRankingState = {
+  /**
+   * `built-in`: the realm was created with the medium-aware standing, so its
+   * tiers already count it. `on`: an admin applied ranking by medium. `off`:
+   * the realm's tiers come from the rules it was created with.
+   */
+  state: 'built-in' | 'on' | 'off';
+  /** Characters currently above their computed tier because of their medium rank. */
+  raised: number;
+  /** Characters with saved favourites: the ones ranking by medium can place. */
+  rankedCharacters: number;
+  /** Of those, characters without a medium category (ranked by the other parts only). */
+  untagged: number;
+  /** Tiers from popularity alone (before series and main cast counted too). */
+  popularityOnly: boolean;
+};
 export type TierAdjustmentView = {
   floors: FameFloors;
   recommended: FameFloors;
@@ -61,21 +88,23 @@ export type TierAdjustmentView = {
   counts: Record<Tier, number>;
   /** Characters currently above their computed tier because of a floor. */
   raisedByFloors: number;
+  medium: MediumRankingState;
   overrides: TierCharacter[];
   history: {
     id: string;
-    kind: 'floors' | 'override';
+    kind: 'floors' | 'override' | 'medium';
     createdAt: string;
     changedCharacters: number;
     characterName: string | null;
     override: Tier | null;
+    /** Ranking by medium: applied (true) or turned off (false). */
+    enabled: boolean | null;
   }[];
 };
-export type TierFloorPreview = {
+/** What a reviewed rarity change does to the roster. */
+type TierReview = {
   previewHash: string;
   revision: number;
-  floors: FameFloors;
-  floorsChanged: boolean;
   before: Record<Tier, number>;
   after: Record<Tier, number>;
   changedCharacters: number;
@@ -85,13 +114,27 @@ export type TierFloorPreview = {
   ownedChanged: number;
   changes: (TierCharacter & { before: Tier; after: Tier })[];
 };
+export type TierFloorPreview = TierReview & {
+  floors: FameFloors;
+  floorsChanged: boolean;
+};
+export type MediumRankingPreview = TierReview & {
+  enabled: boolean;
+  /** Characters whose saved medium rank is written or removed (even where the tier stays). */
+  rankingUpdates: number;
+  /** Characters with favourites but no medium category. */
+  untagged: number;
+  popularityOnly: boolean;
+};
 export type TierAdjustmentResult = {
   ok: true;
   adjustmentId: string;
-  kind: 'floors' | 'override';
+  kind: 'floors' | 'override' | 'medium';
   revision: number;
   changedCharacters: number;
   appliedAt: string;
+  /** Ranking by medium only: applied (true) or turned off (false). */
+  enabled?: boolean;
 };
 
 type Row = {
@@ -101,8 +144,13 @@ type Row = {
   source_key: string;
   tier: Tier;
   popularity: string | null;
+  categories: string[];
+  role: string | null;
   base: Tier | null;
   override: Tier | null;
+  /** The tier ranking by medium raised it to, and its medium-aware standing. */
+  medium: Tier | null;
+  medium_standing: string | null;
   owned: boolean;
 };
 
@@ -121,8 +169,10 @@ async function adminRealm(tx: Transaction, actorId: string, realmId: string, loc
 async function characterRows(tx: Transaction, realmId: string, characterId?: string) {
   return (
     await tx.query(
-      `SELECT c.id,c.name,c.series,c.source_key,c.tier,c.popularity::text AS popularity,
+      `SELECT c.id,c.name,c.series,c.source_key,c.tier,c.popularity::text AS popularity,c.categories,
+      c.provenance->>'role' AS role,
       c.provenance->>'tierBeforeAdjustment' AS base,c.provenance->>'tierOverride' AS override,
+      c.provenance->>'mediumTier' AS medium,c.provenance->>'mediumStanding' AS medium_standing,
       EXISTS(SELECT 1 FROM cards o WHERE o.realm_id=c.realm_id AND o.character_id=c.id AND o.recycled_at IS NULL) AS owned
       FROM characters c WHERE c.realm_id=$1 AND c.retired_at IS NULL${characterId ? ' AND c.id=$2' : ''} ORDER BY c.id`,
       characterId ? [realmId, characterId] : [realmId],
@@ -131,14 +181,24 @@ async function characterRows(tx: Transaction, realmId: string, characterId?: str
 }
 const popularityOf = (row: Row) => (row.popularity === null ? null : Number(row.popularity));
 const computedTier = (row: Row) => row.base ?? row.tier;
-function describe(row: Row, config: RealmConfig): TierCharacter {
+/** Each character's medium tier: the saved one, or the one a review proposes. */
+type MediumOf = (row: Row) => Tier | null;
+const savedMedium: MediumOf = (row) => row.medium;
+function describe(row: Row, config: RealmConfig, mediumOf: MediumOf = savedMedium): TierCharacter {
   return {
     characterId: row.id,
     name: row.name,
     series: row.series,
     popularity: popularityOf(row),
     tier: row.tier,
-    automaticTier: adjustedTier(computedTier(row), null, popularityOf(row), row.source_key, config),
+    automaticTier: adjustedTier(
+      computedTier(row),
+      null,
+      popularityOf(row),
+      row.source_key,
+      config,
+      mediumOf(row),
+    ),
     override: row.override,
     owned: row.owned,
   };
@@ -146,12 +206,19 @@ function describe(row: Row, config: RealmConfig): TierCharacter {
 const emptyCounts = () =>
   Object.fromEntries(tiers.map((tier) => [tier, 0])) as Record<Tier, number>;
 
-/** Tier changes the given config would make, with each character's computed tier to keep. */
-function plan(rows: Row[], config: RealmConfig) {
+/** Tier changes the given config (and medium tiers) would make, with each character's computed tier to keep. */
+function plan(rows: Row[], config: RealmConfig, mediumOf: MediumOf = savedMedium) {
   const changes: (TierChange & { base: Tier | null; row: Row })[] = [];
   for (const row of rows) {
     const base = computedTier(row);
-    const after = adjustedTier(base, row.override, popularityOf(row), row.source_key, config);
+    const after = adjustedTier(
+      base,
+      row.override,
+      popularityOf(row),
+      row.source_key,
+      config,
+      mediumOf(row),
+    );
     if (after !== row.tier)
       changes.push({
         characterId: row.id,
@@ -163,6 +230,58 @@ function plan(rows: Row[], config: RealmConfig) {
   }
   return changes;
 }
+
+/** Tier counts before and after, the moves, and the most favourited changes in full. */
+function summarize(
+  rows: Row[],
+  changes: ReturnType<typeof plan>,
+  config: RealmConfig,
+  mediumOf: MediumOf,
+): Omit<TierReview, 'previewHash' | 'revision'> {
+  const before = emptyCounts(),
+    after = emptyCounts();
+  for (const row of rows) {
+    before[row.tier]++;
+    after[row.tier]++;
+  }
+  for (const change of changes) {
+    after[change.before]--;
+    after[change.after]++;
+  }
+  const listed = [...changes].sort(
+    (a, b) =>
+      (popularityOf(b.row) ?? -1) - (popularityOf(a.row) ?? -1) ||
+      a.row.name.localeCompare(b.row.name),
+  );
+  return {
+    before,
+    after,
+    changedCharacters: changes.length,
+    raised: changes.filter((c) => tierRank(c.after) > tierRank(c.before)).length,
+    lowered: changes.filter((c) => tierRank(c.after) < tierRank(c.before)).length,
+    ownedChanged: changes.filter((c) => c.row.owned).length,
+    changes: listed.slice(0, tierPreviewListLimit).map((change) => ({
+      ...describe(change.row, config, mediumOf),
+      before: change.before,
+      after: change.after,
+    })),
+  };
+}
+
+/** The standing calculation most of the realm's characters were ranked with. */
+async function rankingVersion(tx: Transaction, realmId: string): Promise<string | null> {
+  return (
+    (
+      await tx.query(
+        `SELECT provenance->>'calculationVersion' AS version FROM characters WHERE realm_id=$1
+        GROUP BY 1 ORDER BY count(*) DESC,1 LIMIT 1`,
+        [realmId],
+      )
+    ).rows[0]?.version ?? null
+  );
+}
+const popularityOnly = (version: string | null) =>
+  version === null || version.startsWith('source-percentile');
 
 async function applyChanges(
   tx: Transaction,
@@ -199,27 +318,46 @@ export async function realmTierAdjustments(
       const { config } = await adminRealm(tx, actorId, realmId, false);
       const counts = emptyCounts();
       let providerCharacters = 0,
-        raisedByFloors = 0;
+        raisedByFloors = 0,
+        raisedByMedium = 0,
+        rankedCharacters = 0,
+        untagged = 0,
+        mediumOn = false;
       const rows = await characterRows(tx, realmId);
       for (const row of rows) {
         counts[row.tier]++;
         if (fameFloorSources.includes(row.source_key.split(':')[0])) providerCharacters++;
-        if (row.base && !row.override) raisedByFloors++;
+        const base = computedTier(row),
+          floor = fameFloorTier(popularityOf(row), row.source_key, config);
+        if (!row.override && floor && tierRank(floor) > tierRank(base)) raisedByFloors++;
+        if (
+          !row.override &&
+          row.medium &&
+          tierRank(drawableAtMost(row.medium, config)) > tierRank(base)
+        )
+          raisedByMedium++;
+        if (row.popularity !== null) {
+          rankedCharacters++;
+          if (!mediumsOf(row.categories).length) untagged++;
+        }
+        if (row.medium_standing !== null) mediumOn = true;
       }
+      const version = await rankingVersion(tx, realmId);
       const history = (
         await tx.query(
-          `SELECT t.id,t.kind,t.created_at,t.changes,t.override_after,c.name FROM tier_adjustments t
-          LEFT JOIN characters c ON c.realm_id=t.realm_id AND c.id=t.character_id
+          `SELECT t.id,t.kind,t.created_at,t.changes,t.override_after,t.result->'enabled' AS enabled,c.name
+          FROM tier_adjustments t LEFT JOIN characters c ON c.realm_id=t.realm_id AND c.id=t.character_id
           WHERE t.realm_id=$1 ORDER BY t.created_at DESC,t.id LIMIT 10`,
           [realmId],
         )
       ).rows.map((row) => ({
         id: row.id as string,
-        kind: row.kind as 'floors' | 'override',
+        kind: row.kind as 'floors' | 'override' | 'medium',
         createdAt: (row.created_at as Date).toISOString(),
         changedCharacters: (row.changes as unknown[]).length,
         characterName: (row.name as string | null) ?? null,
         override: (row.override_after as Tier | null) ?? null,
+        enabled: typeof row.enabled === 'boolean' ? row.enabled : null,
       }));
       return {
         floors: config.fameFloors,
@@ -228,6 +366,13 @@ export async function realmTierAdjustments(
         providerCharacters,
         counts,
         raisedByFloors,
+        medium: {
+          state: version === standingCalculation ? 'built-in' : mediumOn ? 'on' : 'off',
+          raised: raisedByMedium,
+          rankedCharacters,
+          untagged,
+          popularityOnly: popularityOnly(version),
+        },
         overrides: rows
           .filter((row) => row.override)
           .map((row) => describe(row, config))
@@ -270,37 +415,12 @@ export async function previewTierFloors(
   const { floors } = floorsSchema.parse(input);
   return transaction(db, async (tx) => {
     const review = await floorReview(tx, actorId, realmId, floors);
-    const before = emptyCounts(),
-      after = emptyCounts();
-    for (const row of review.rows) {
-      before[row.tier]++;
-      after[row.tier]++;
-    }
-    for (const change of review.changes) {
-      after[change.before]--;
-      after[change.after]++;
-    }
-    const listed = [...review.changes].sort(
-      (a, b) =>
-        (popularityOf(b.row) ?? -1) - (popularityOf(a.row) ?? -1) ||
-        a.row.name.localeCompare(b.row.name),
-    );
     return {
       previewHash: review.hash,
       revision: review.revision,
       floors,
       floorsChanged: !isDeepStrictEqual(review.config.fameFloors, floors),
-      before,
-      after,
-      changedCharacters: review.changes.length,
-      raised: review.changes.filter((c) => tierRank(c.after) > tierRank(c.before)).length,
-      lowered: review.changes.filter((c) => tierRank(c.after) < tierRank(c.before)).length,
-      ownedChanged: review.changes.filter((c) => c.row.owned).length,
-      changes: listed.slice(0, tierPreviewListLimit).map((change) => ({
-        ...describe(change.row, review.proposed),
-        before: change.before,
-        after: change.after,
-      })),
+      ...summarize(review.rows, review.changes, review.proposed, savedMedium),
     };
   });
 }
@@ -478,7 +598,14 @@ export async function setTierOverride(
         409,
       );
     const base = computedTier(row);
-    const after = adjustedTier(base, request.tier, popularityOf(row), row.source_key, config);
+    const after = adjustedTier(
+      base,
+      request.tier,
+      popularityOf(row),
+      row.source_key,
+      config,
+      row.medium,
+    );
     const changes: TierChange[] =
       after === row.tier ? [] : [{ characterId: row.id, before: row.tier, after }];
     await tx.query(
@@ -520,6 +647,219 @@ export async function setTierOverride(
   });
 }
 
+const mediumSchema = z.strictObject({ enabled: z.boolean() });
+/**
+ * Ranking by medium for a realm created before it. Turning it on ranks every
+ * character with saved favourites by the current standing rules (overall
+ * popularity, rank within its medium, rank within its series, main cast) and
+ * raises the ones it places higher; it never lowers a tier. Applying it again
+ * (after tagging more series or adding characters) only raises further.
+ * Turning it off returns every character to its computed tier and fame floor.
+ */
+async function mediumReview(tx: Transaction, actorId: string, realmId: string, enabled: boolean) {
+  const current = await adminRealm(tx, actorId, realmId, true);
+  const version = await rankingVersion(tx, realmId);
+  if (version === standingCalculation)
+    throw new GameError(
+      'MEDIUM_BUILT_IN',
+      'This realm was created with ranking by medium, so its rarities already count it.',
+      409,
+    );
+  const rows = await characterRows(tx, realmId);
+  const ranked = rows.filter((row) => row.popularity !== null);
+  const proposed = new Map<string, { tier: Tier; standing: number }>();
+  if (enabled) {
+    if (!ranked.length)
+      throw new GameError(
+        'NO_POPULARITY',
+        'No character in this realm has saved favourites to rank by.',
+        409,
+      );
+    const standings = characterStandings(
+      ranked.map((row) => ({
+        id: row.id,
+        series: row.series,
+        popularity: popularityOf(row),
+        role: row.role ?? undefined,
+        categories: row.categories,
+      })),
+    );
+    const sorted = [...standings.values()].map((standing) => standing.score).sort((a, b) => b - a);
+    for (const row of ranked) {
+      const standing = standings.get(row.id)!,
+        tier = tierAmongStandings(standing, sorted);
+      proposed.set(row.id, {
+        // Applying again keeps the higher of the earlier and the new rank.
+        tier: row.medium ? higherTier(row.medium, tier) : tier,
+        standing: Number(standing.score.toFixed(6)),
+      });
+    }
+  }
+  const mediumOf: MediumOf = enabled
+    ? (row) => proposed.get(row.id)?.tier ?? row.medium
+    : () => null;
+  const changes = plan(rows, current.config, mediumOf);
+  const updates = ranked.flatMap((row) => {
+    const next = proposed.get(row.id);
+    return next &&
+      (row.medium !== next.tier ||
+        row.medium_standing === null ||
+        Number(row.medium_standing) !== next.standing)
+      ? [{ id: row.id, tier: next.tier, standing: next.standing }]
+      : [];
+  });
+  // Turning off clears the saved ranks of removed characters too.
+  const removals = enabled
+    ? 0
+    : ((
+        await tx.query(
+          `SELECT count(*)::int AS count FROM characters WHERE realm_id=$1
+          AND (provenance ? 'mediumTier' OR provenance ? 'mediumStanding')`,
+          [realmId],
+        )
+      ).rows[0].count as number);
+  const hash = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 1,
+        kind: 'medium',
+        revision: current.revision,
+        enabled,
+        changes: changes.map(({ characterId, before, after }) => ({ characterId, before, after })),
+        updates,
+        removals,
+      }),
+    )
+    .digest('hex');
+  return {
+    ...current,
+    version,
+    rows,
+    ranked,
+    mediumOf,
+    changes,
+    updates,
+    removals,
+    hash,
+  };
+}
+
+/** What ranking by medium (or turning it off) would change, without changing anything. */
+export async function previewMediumRanking(
+  db: Database,
+  actorId: string,
+  realmId: string,
+  input: unknown,
+): Promise<MediumRankingPreview> {
+  [actorId, realmId].forEach((value) => z.uuid().parse(value));
+  const { enabled } = mediumSchema.parse(input);
+  return transaction(db, async (tx) => {
+    const review = await mediumReview(tx, actorId, realmId, enabled);
+    return {
+      previewHash: review.hash,
+      revision: review.revision,
+      enabled,
+      rankingUpdates: enabled ? review.updates.length : review.removals,
+      untagged: review.ranked.filter((row) => !mediumsOf(row.categories).length).length,
+      popularityOnly: popularityOnly(review.version),
+      ...summarize(review.rows, review.changes, review.config, review.mediumOf),
+    };
+  });
+}
+
+const applyMediumSchema = mediumSchema.extend({
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+  requestKey: z.uuid(),
+});
+/**
+ * Saves the reviewed ranking by medium (or removes it) and re-tiers the roster
+ * in one transaction. A retry with the same request key replays the stored result.
+ */
+export async function applyMediumRanking(
+  db: Database,
+  actorId: string,
+  realmId: string,
+  input: unknown,
+): Promise<TierAdjustmentResult> {
+  [actorId, realmId].forEach((value) => z.uuid().parse(value));
+  const request = applyMediumSchema.parse(input);
+  return transaction(db, async (tx) => {
+    const review = await mediumReview(tx, actorId, realmId, request.enabled);
+    const previous = (
+      await tx.query(
+        'SELECT kind,preview_hash,result FROM tier_adjustments WHERE realm_id=$1 AND account_id=$2 AND request_key=$3',
+        [realmId, actorId, request.requestKey],
+      )
+    ).rows[0];
+    if (previous) {
+      if (previous.kind !== 'medium' || previous.preview_hash !== request.previewHash)
+        throw new GameError(
+          'IDEMPOTENCY_CONFLICT',
+          'This request key was used for a different rarity change.',
+          409,
+        );
+      return previous.result as TierAdjustmentResult;
+    }
+    if (review.hash !== request.previewHash)
+      throw new GameError(
+        'PREVIEW_STALE',
+        'The realm changed since your review. Review the tier changes again.',
+        409,
+      );
+    if (!review.changes.length && !review.updates.length && !review.removals)
+      throw new GameError(
+        'NO_CHANGES',
+        request.enabled
+          ? 'Ranking by medium is already up to date.'
+          : 'Ranking by medium is already off.',
+        409,
+      );
+    if (request.enabled)
+      for (let start = 0; start < review.updates.length; start += 1000)
+        await tx.query(
+          `UPDATE characters c SET provenance=c.provenance||jsonb_build_object('mediumTier',x.tier,'mediumStanding',x.standing)
+          FROM jsonb_to_recordset($2::jsonb) AS x(id uuid,tier text,standing numeric)
+          WHERE c.realm_id=$1 AND c.id=x.id`,
+          [realmId, JSON.stringify(review.updates.slice(start, start + 1000))],
+        );
+    else
+      await tx.query(
+        `UPDATE characters SET provenance=provenance-'mediumTier'-'mediumStanding'
+        WHERE realm_id=$1 AND (provenance ? 'mediumTier' OR provenance ? 'mediumStanding')`,
+        [realmId],
+      );
+    await applyChanges(tx, realmId, review.changes);
+    const now = (await tx.query('SELECT clock_timestamp() AS now')).rows[0].now as Date;
+    const id = randomUUID();
+    const result: TierAdjustmentResult = {
+      ok: true,
+      adjustmentId: id,
+      kind: 'medium',
+      revision: review.revision,
+      changedCharacters: review.changes.length,
+      appliedAt: now.toISOString(),
+      enabled: request.enabled,
+    };
+    await tx.query(
+      `INSERT INTO tier_adjustments(realm_id,id,account_id,request_key,kind,preview_hash,changes,result,created_at)
+      VALUES($1,$2,$3,$4,'medium',$5,$6,$7,$8)`,
+      [
+        realmId,
+        id,
+        actorId,
+        request.requestKey,
+        request.previewHash,
+        JSON.stringify(
+          review.changes.map(({ characterId, before, after }) => ({ characterId, before, after })),
+        ),
+        result,
+        now,
+      ],
+    );
+    return result;
+  });
+}
+
 /**
  * Restore check: every rarity change reconciles. Rebalances and adjustments
  * form one tier history per character (each change starts from the previous
@@ -541,6 +881,8 @@ export async function validateTierAdjustments(tx: Transaction) {
   ).rows;
   const events: { realmId: string; at: number; changes: TierChange[] }[] = [];
   const overrides = new Map<string, Tier | null>();
+  // Whether each realm's latest ranking by medium left it on.
+  const mediumState = new Map<string, boolean>();
   for (const row of rows) {
     const changes = z.array(changeSchema).safeParse(row.changes);
     if (!changes.success) fail('change list');
@@ -572,6 +914,15 @@ export async function validateTierAdjustments(tx: Transaction) {
           (row.journal_at as Date).getTime() !== (row.created_at as Date).getTime())
       )
         fail('settings journal');
+    } else if (row.kind === 'medium') {
+      if (
+        typeof row.result.enabled !== 'boolean' ||
+        row.preview_hash === null ||
+        row.config_change_id !== null ||
+        row.character_id !== null
+      )
+        fail('medium ranking');
+      mediumState.set(row.realm_id, row.result.enabled);
     } else {
       if (list.length > 1 || (list.length === 1 && list[0].characterId !== row.character_id))
         fail('override change');
@@ -612,4 +963,14 @@ export async function validateTierAdjustments(tx: Transaction) {
     if ((overrides.get(key) ?? null) !== character.override) fail('override state');
     if (character.override && character.override !== character.tier) fail('override tier');
   }
+  // Saved medium ranks exist only while ranking by medium is on, and name a tier.
+  for (const row of (
+    await tx.query(
+      `SELECT realm_id,bool_and(provenance->>'mediumTier' IS NOT NULL AND provenance->>'mediumTier'=ANY($1::text[])
+        AND jsonb_typeof(provenance->'mediumStanding')='number') AS valid
+      FROM characters WHERE provenance ? 'mediumTier' OR provenance ? 'mediumStanding' GROUP BY realm_id`,
+      [[...tiers]],
+    )
+  ).rows)
+    if (mediumState.get(row.realm_id) !== true || !row.valid) fail('medium ranking state');
 }

@@ -124,6 +124,14 @@ character additions apply them; realms created earlier start with floors off.
 of every tier change, applies them in one transaction with a settings revision,
 sets or clears one character's manual tier, and shows recent changes. Every
 change is journaled (`tier_adjustments`, migration 0028) and restore-checked.
+New realms rank by `source-standing-v4`: 30% overall popularity, 30% rank within
+the character's medium (Anime, Manga, Manhwa, …), 40% within its series, +10%
+main cast, so the favourites of mediums with fewer MyAnimeList/AniList fans
+(manhwa, light novels) can reach the top tiers. **Rarity → Rank by medium**
+applies the same standing to a realm created earlier, raise-only, with a
+reviewed list of changes; it can be applied again or turned off, characters
+added while it is on are ranked by medium too, and each change is journaled
+(kind `medium`, migration 0034) and restore-checked.
 Cards can be recycled straight from the opening results, one by one or all of
 one tier at once (`recycleCards`, an all-or-nothing batch with one journal entry
 per card), and from the collection with **Recycle several** (select cards or

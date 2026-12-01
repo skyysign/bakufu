@@ -43,11 +43,11 @@ async function review(tx: Transaction, actorId: string, realmId: string) {
   };
   const characters = (
     await tx.query(
-      // Characters an admin re-tiered (fame floor or manual tier) keep their
-      // tier, like awarded ones.
+      // Characters an admin re-tiered (fame floor, ranking by medium or manual
+      // tier) keep their tier, like awarded ones.
       `SELECT c.id,c.tier,c.provenance->>'rarityBeforeExpansion' AS original_tier,
     (EXISTS(SELECT 1 FROM cards owned WHERE owned.realm_id=c.realm_id AND owned.character_id=c.id)
-      OR c.provenance ?| ARRAY['tierOverride','tierBeforeAdjustment']) AS awarded
+      OR c.provenance ?| ARRAY['tierOverride','tierBeforeAdjustment','mediumTier']) AS awarded
     FROM characters c WHERE c.realm_id=$1 ORDER BY c.id`,
       [realmId],
     )

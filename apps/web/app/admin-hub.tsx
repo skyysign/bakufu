@@ -44,7 +44,7 @@ const sectionInfo: Record<AdminSection, { label: string; icon: IconName; hint: s
   rarity: {
     label: 'Rarity',
     icon: 'tag',
-    hint: 'Fame floors, manual tiers',
+    hint: 'Fame floors, medium, manual tiers',
   },
   sounds: {
     label: 'Reveal sounds',

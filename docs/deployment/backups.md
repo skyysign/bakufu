@@ -86,7 +86,7 @@ the disposable container as your only backup.
    The current release explicitly supports snapshots from the original,
    Discord, recycling, progression, upgrade, wishlist, settings, trading,
    Discord-command, member-profile, admission, realm-creation and password-revision
-   migrations and their successors through current schema 0033. Older
+   migrations and their successors through current schema 0034. Older
    settings and card rows are migrated during restore with IDs and balances
    preserved. Older backups mark historical characters as already collected
    with zero XP and retain any prior XP as a migration baseline. There are no
@@ -140,7 +140,7 @@ reconciliation and ownership journals, login after recovery, and restores
 of earlier schema revisions into the current schema. Dedicated migration/recovery
 tests cover migration from 0011 to creation receipts and from 0012 to password
 revisions, including recovery of snapshots taken before each change.
-Current schema **0033** keeps encrypted envelope/payload v1: encrypted manifests
+Current schema **0034** keeps encrypted envelope/payload v1: encrypted manifests
 identify the source migrations. Legacy snapshots restore missing password
 revisions as zero and have no creation receipts. Current snapshots preserve
 creation receipts and password revisions; sessions still never restore.
@@ -176,7 +176,7 @@ current archives retain purchase/listing/request receipts. Restore validates
 rank/ledger agreement and purchased-rule protection, active listing ownership and
 reservations, completed sale consent/prices, existing trade journals and effective
 wishlist capacity. Current game backups include **40 persistent tables**
-(as of migration 0033);
+(as of migration 0034);
 transient sessions/reviews/throttles remain excluded. Migrations 0019-0022 add
 five tiers, leveled collector tracks, public Discord avatar URLs and economy
 rebalance journals without resetting older progress. Fresh recovery validates
@@ -222,3 +222,8 @@ Migration 0033 advances realm config to v14: realms still on the original five
 levels get the 100-level default (levels follow from each player's XP, which
 is unchanged); it adds no table. Snapshots taken before 0033 restore the same
 way, and realms with their own levels keep them.
+Migration 0034 lets `tier_adjustments` record ranking by medium (kind `medium`,
+with `result.enabled`); it adds no table or column. Restores check that saved
+medium ranks (`mediumTier`, `mediumStanding` in character provenance) exist only
+in realms whose latest ranking by medium left it on, and that tier histories
+still reconcile. Snapshots taken before 0034 restore unchanged.

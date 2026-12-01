@@ -34,10 +34,13 @@ expected behavior, not a bug, and the pack's displayed odds always show it.
 
 ### How characters get their rarity
 
-New five-tier rosters (calculation `source-standing-v3`) rank characters by a
+New five-tier rosters (calculation `source-standing-v4`) rank characters by a
 standing score instead of raw favourites alone:
 
-- 60% overall popularity rank in the roster,
+- 30% overall popularity rank in the roster,
+- 30% rank inside the character's medium (Anime, Manga, Manhwa, Manhua,
+  Donghua, Light Novel, Web Anime, Anime Film; the best one when it has several,
+  such as a manhwa with an anime),
 - 40% rank inside the character's own series,
 - +10% for the main cast (MyAnimeList and AniList report main or supporting).
 
@@ -50,10 +53,59 @@ top-heavy: their deep supporting casts out-favourite the leads of smaller series
 so many well-known characters landed in common no matter how big the roster was.
 A bigger roster only helps when it adds less popular series below them.
 
+The medium share exists because MyAnimeList and AniList are used mostly by anime
+fans: a manhwa or light novel without a popular adaptation has a fraction of the
+favourites of a hit anime, so its favourites ranked low against the whole roster.
+Ranking them within their medium as well lifts its top characters, while the
+overall share keeps a light novel character with a few hundred favourites below
+a hit anime's leads. On a made-up roster shaped like MyAnimeList's (200 anime,
+30 manhwa with about a tenth of the favourites and 10 light novel series with a
+fiftieth, 5,900 characters), adding the medium share to the earlier rules moves
+38 manhwa characters up (1 to legendary, 4 to epic) and 13 light novel
+characters (2 to epic); no anime character moves. A character without a medium category is
+scored exactly as before (`source-standing-v3`: 60% overall, 40% series).
+
 Characters added later through **Administration → Characters** are placed among
-the realm's saved standings with the same rules. Existing realms keep their saved
-tiers; only new realms use the standing formula. Three-tier legacy realms keep
-popularity-only percentiles.
+the realm's saved standings with the same rules as the realm was created with.
+Existing realms keep their saved tiers; an admin can add the medium share to a
+realm created earlier with **ranking by medium** (below). Three-tier legacy
+realms keep popularity-only percentiles.
+
+### Ranking by medium on an existing realm
+
+**Administration → Rarity → Rank by medium** applies the medium-aware standing
+to a realm created before it. Every character with saved favourites is ranked by
+the current rules and raised to the tier they give it. It **only raises**: a
+character whose current tier is higher keeps it, so no card loses value.
+
+- **Review ranking by medium** lists every tier change first (tier counts before
+  and after, each character, how many are in players' collections); **Apply
+  ranking by medium** saves it in one transaction. A retry with the same request
+  key replays the result, and a review made stale by another change is refused.
+- Each character keeps the tier it would have without it
+  (`provenance.tierBeforeAdjustment`), plus its medium rank (`mediumTier`,
+  `mediumStanding`). Fame floors and manual tiers work on top of it, and a raise
+  never goes into a tier with zero odds.
+- Characters added while it is on are ranked by their medium too.
+- **Review again** picks up series tagged with a medium since, or characters
+  added since; it still only raises. **Turn off ranking by medium** (also
+  reviewed) returns every character to its earlier tier or fame floor and removes
+  the saved ranks.
+- Characters without a medium category are ranked by the other parts only.
+  Realms imported before medium tags can tag their series under
+  **Administration → Characters** (server admins) first.
+- A realm whose tiers came from popularity alone (`source-percentile-v1/v2`) also
+  gains the series and main-cast parts, so characters of every medium can move
+  up; the section says so before you review.
+- Realms created with `source-standing-v4` already count the medium; the section
+  says so and offers nothing to apply.
+
+The draw chances per rarity don't change, so neither does the average gem value
+of a pull: more characters in the top tiers only means each of them is a little
+less likely within its tier. Owned cards that move up are worth more when
+recycled, and opening receipts keep the tier a card was pulled at. Each
+application and each turn-off is journaled in `tier_adjustments` (kind
+`medium`, migration 0034), included in backups and checked on restore.
 
 ### Fame floors and manual tiers
 

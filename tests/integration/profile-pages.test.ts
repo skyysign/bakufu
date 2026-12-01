@@ -319,7 +319,7 @@ describe('player profile pages', () => {
     try {
       await restoreBackup(old, backup, passphrase);
       await old.query(
-        "DROP TABLE profile_pages; DELETE FROM schema_migrations WHERE name IN ('0032_profile_pages.sql','0033_level_curve.sql')",
+        "DROP TABLE profile_pages; DELETE FROM schema_migrations WHERE name IN ('0032_profile_pages.sql','0033_level_curve.sql','0034_medium_ranking.sql')",
       );
       const before = await makeBackup(old, passphrase);
       await restoreBackup(target, before, passphrase);

@@ -112,7 +112,7 @@ describe('updating played realms to the 100-level curve (migration 0033)', () =>
         UPDATE realm_config_previews SET proposed_config=proposed_config||'{"schemaVersion":13}'::jsonb;
         UPDATE openings SET config_snapshot=config_snapshot||'{"schemaVersion":13}'::jsonb;
         ALTER TABLE realms ADD CONSTRAINT realms_config_check CHECK(config->>'schemaVersion'='13' AND config->>'ownership'='unique');
-        DELETE FROM schema_migrations WHERE name='0033_level_curve.sql';`);
+        DELETE FROM schema_migrations WHERE name IN ('0033_level_curve.sql','0034_medium_ranking.sql');`);
       const expectUpdated = async (target: Database) => {
         const veteranView = await getRealmView(target, veteran, realm);
         expect(veteranView.config.progression).toEqual({

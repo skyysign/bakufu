@@ -7,6 +7,8 @@ import {
   previewTierFloors,
   applyTierFloors,
   setTierOverride,
+  previewMediumRanking,
+  applyMediumRanking,
   realmGenderGaps,
   setRealmCharacterGenders,
   tagRealmSeries,
@@ -219,6 +221,21 @@ export async function POST(request: Request, context: Context) {
       return NextResponse.json(
         await applyTierFloors(db(), actor.id, String(input.realmId ?? ''), {
           floors: input.floors,
+          previewHash: input.previewHash,
+          requestKey: input.requestKey,
+        }),
+      );
+    if (path === 'tier-adjustments/medium/preview')
+      return NextResponse.json(
+        await previewMediumRanking(db(), actor.id, String(input.realmId ?? ''), {
+          enabled: input.enabled,
+        }),
+        { headers: { 'Cache-Control': 'private, no-store' } },
+      );
+    if (path === 'tier-adjustments/medium/apply')
+      return NextResponse.json(
+        await applyMediumRanking(db(), actor.id, String(input.realmId ?? ''), {
+          enabled: input.enabled,
           previewHash: input.previewHash,
           requestKey: input.requestKey,
         }),
